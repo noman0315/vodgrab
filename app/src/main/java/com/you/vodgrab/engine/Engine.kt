@@ -40,7 +40,6 @@ object Engine {
     fun init(app: Application) {
         appCtx = app.applicationContext
         Store.load(app)
-        // Jo download app band hone par beech mein tha, use Pause bana den
         for (it in Store.items.toList()) {
             if (it.status == Status.DOWNLOADING || it.status == Status.CONVERTING) {
                 it.status = Status.PAUSED
@@ -53,7 +52,6 @@ object Engine {
                 YoutubeDL.getInstance().init(app)
                 FFmpeg.getInstance().init(app)
 
-                // 12 ghante se purana update ho to khud update karen
                 val prefs = appCtx.getSharedPreferences("vg", Context.MODE_PRIVATE)
                 val last = prefs.getLong("lastUpdate", 0L)
                 if (System.currentTimeMillis() - last > 12 * 3600 * 1000L) {
@@ -153,12 +151,10 @@ object Engine {
 
     // ---------- Download ----------
 
-    // Twitch/Kick: audio+video pehle se ek stream mein, to combined format.
-    // Baqi (YouTube waghera): alag video + alag audio, ffmpeg jor deta hai.
     private fun formatFor(url: String, h: Int): String {
         val u = url.lowercase()
         return if (u.contains("twitch.tv") || u.contains("kick.com")) {
-            "b[height<=$h]/bv*[height<=$h]+ba/b"
+            "b[height<=$h]/b/bv*[height<=$h]+ba"
         } else {
             "bv*[height<=$h]+ba/b[height<=$h]/b"
         }
@@ -247,50 +243,50 @@ object Engine {
             Store.save()
             return
         }
-        convertAndSave(item, dir, src, false)
+        convertAndSave(item, dir, listOf(src), src.nameWithoutExtension, false)
     }
 
     private fun finishStop(item: Item, dir: File) {
-        var src = pickSource(dir, item.id)
-        if (src == null) {
-            val parts = dir.listFiles { f ->
-                f.name.startsWith(item.id) && f.name.endsWith(".part")
-            }?.toList() ?: emptyList()
-
-            if (parts.size > 1) {
-                item.status = Status.STOPPED
-                item.message = "Is site (YouTube) ki video aur audio alag streams hain, adhoori save nahi ho sakti. Resume se poori karen."
-                Store.save()
-                return
-            }
-            val part = parts.firstOrNull()
-            if (part != null && part.length() > 0) {
-                val base = part.name.removeSuffix(".part").substringBeforeLast('.')
-                val ts = File(dir, "$base.ts")
-                part.copyTo(ts, overwrite = true)
-                src = ts
-            }
+        val src = pickSource(dir, item.id)
+        if (src != null) {
+            convertAndSave(item, dir, listOf(src), src.nameWithoutExtension, true)
+            return
         }
-        if (src == null) {
+
+        val parts = (dir.listFiles { f ->
+            f.name.startsWith(item.id) && f.name.endsWith(".part") && f.length() > 0
+        }?.toList() ?: emptyList()).sortedBy { it.name }
+
+        if (parts.isEmpty()) {
             item.status = Status.STOPPED
             item.message = "Abhi tak kuch download nahi hua."
             Store.save()
             return
         }
-        convertAndSave(item, dir, src, true)
+
+        val inputs = parts.take(2)
+        val base = inputs[0].name
+            .removeSuffix(".part")
+            .substringBeforeLast('.')
+            .replace(Regex("\\.f[^.]+$"), "")
+        convertAndSave(item, dir, inputs, base, true)
     }
 
     // ---------- Convert aur save ----------
 
-    private fun convertAndSave(item: Item, dir: File, src: File, partial: Boolean) {
+    private fun convertAndSave(
+        item: Item, dir: File, inputs: List<File>, base: String, partial: Boolean
+    ) {
         item.status = Status.CONVERTING
         item.message = "MP4 ban rahi hai..."
         Store.save()
 
-        val out = File(dir, src.nameWithoutExtension + "_out.mp4")
+        val out = File(dir, base + "_out.mp4")
         try {
-            if (!runFfmpeg(item, src, out)) {
+            if (!runFfmpeg(item, inputs, out)) {
                 item.status = Status.FAILED
+                item.message = "Files: " + inputs.joinToString(", ") { it.name } +
+                    "\n" + item.message
                 Store.save()
                 return
             }
@@ -308,7 +304,16 @@ object Engine {
         Store.save()
     }
 
-    private fun runFfmpeg(item: Item, src: File, out: File): Boolean {
+    private fun runFfmpeg(item: Item, inputs: List<File>, out: File): Boolean {
+        // Pehle aac fix ke sath, na chale to uske baghair
+        for (adts in listOf(true, false)) {
+            if (out.exists()) out.delete()
+            if (ffmpegOnce(item, inputs, out, adts)) return true
+        }
+        return false
+    }
+
+    private fun ffmpegOnce(item: Item, inputs: List<File>, out: File, adts: Boolean): Boolean {
         val bin = File(appCtx.applicationInfo.nativeLibraryDir, "libffmpeg.so")
         if (!bin.exists()) {
             item.message = "ffmpeg file nahi mili: ${bin.absolutePath}"
@@ -321,10 +326,15 @@ object Engine {
             File(appCtx.applicationInfo.nativeLibraryDir)
         ).joinToString(":") { it.absolutePath }
 
-        val cmd = mutableListOf(bin.absolutePath, "-y", "-i", src.absolutePath, "-c", "copy")
-        if (src.extension.equals("ts", ignoreCase = true)) {
-            cmd += listOf("-bsf:a", "aac_adtstoasc")
+        val cmd = mutableListOf(bin.absolutePath, "-y")
+        for (f in inputs) {
+            cmd += listOf("-i", f.absolutePath)
         }
+        if (inputs.size > 1) {
+            cmd += listOf("-map", "0", "-map", "1", "-shortest")
+        }
+        cmd += listOf("-c", "copy")
+        if (adts) cmd += listOf("-bsf:a", "aac_adtstoasc")
         cmd += listOf("-movflags", "+faststart", out.absolutePath)
 
         val pb = ProcessBuilder(cmd).redirectErrorStream(true)
@@ -338,7 +348,7 @@ object Engine {
         }
         val code = p.waitFor()
         ffProcess = null
-        if (code != 0) item.message = "ffmpeg error ($code): " + tail.toString().takeLast(400)
+        if (code != 0) item.message = "ffmpeg error ($code): " + tail.toString().takeLast(350)
         return code == 0 && out.exists() && out.length() > 0
     }
 
