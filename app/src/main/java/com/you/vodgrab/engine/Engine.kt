@@ -118,14 +118,14 @@ object Engine {
             // 3) ffmpeg se MP4
             state.phase = Phase.CONVERTING
             state.message = "MP4 ban rahi hai..."
-            val out = File(dir, src.nameWithoutExtension + ".mp4")
+            val out = File(dir, src.nameWithoutExtension + "_out.mp4")
             val ok = runFfmpeg(ctx, src, out)
 
             if (cancelled) { state.phase = Phase.CANCELLED; return@withContext }
             if (!ok) { state.phase = Phase.FAILED; return@withContext }
 
             // 4) Movies/VodGrab mein save
-            val finalName = out.name.removePrefix(id + "_")
+            val finalName = out.name.removePrefix(id + "_").removeSuffix("_out.mp4") + ".mp4"
             val where = saveToMovies(ctx, out, finalName)
             src.delete()
             out.delete()
