@@ -3,6 +3,7 @@ package com.you.vodgrab.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,25 +23,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.you.vodgrab.data.Item
+import com.you.vodgrab.data.Status
+import com.you.vodgrab.data.Store
 import com.you.vodgrab.engine.Engine
-import com.you.vodgrab.engine.Phase
-import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen() {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     var url by remember { mutableStateOf("") }
     var height by remember { mutableStateOf(720) }
-    val st = Engine.state
-    val busy = st.phase == Phase.DOWNLOADING || st.phase == Phase.CONVERTING
 
     Column(
         modifier = Modifier
@@ -61,11 +59,12 @@ fun HomeScreen() {
                 color = TextLight
             )
         }
-                Button(
-            onClick = { Engine.updateYtDlp(ctx.applicationContext) },
-            enabled = Engine.ready && !Engine.updating && !busy,
-            colors = ButtonDefaults.buttonColors(containerColor = Card, contentColor = TextLight)
-        ) { Text(if (Engine.updating) "Update ho raha hai..." else "yt-dlp update") }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn(if (Engine.updating) "Update ho raha hai..." else "yt-dlp update", false) {
+                if (Engine.ready && !Engine.updating) Engine.updateYtDlp(ctx.applicationContext)
+            }
+        }
         if (Engine.updateMsg.isNotBlank()) {
             Text(Engine.updateMsg, color = TextLight, fontSize = 12.sp)
         }
@@ -75,7 +74,6 @@ fun HomeScreen() {
             onValueChange = { url = it },
             label = { Text("Video ya VOD ka link") },
             singleLine = true,
-            enabled = !busy,
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -84,7 +82,6 @@ fun HomeScreen() {
             listOf(1080, 720).forEach { h ->
                 Button(
                     onClick = { height = h },
-                    enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (height == h) Accent else Card,
                         contentColor = TextLight
@@ -95,42 +92,90 @@ fun HomeScreen() {
 
         Button(
             onClick = {
-                if (busy) Engine.cancel()
-                else scope.launch { Engine.run(ctx.applicationContext, url.trim(), height) }
+                Engine.add(url.trim(), height)
+                url = ""
             },
-            enabled = Engine.ready && (busy || url.isNotBlank()),
+            enabled = url.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = TextLight)
-        ) { Text(if (busy) "Cancel" else "Download") }
+        ) { Text("Download list mein jorain") }
 
-        Surface(
-            color = Card,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val title = when (st.phase) {
-                    Phase.IDLE -> "Link paste karen aur Download dabayen"
-                    Phase.DOWNLOADING -> "Download ho raha hai: ${st.percent.toInt()}%"
-                    Phase.CONVERTING -> "MP4 mein convert ho raha hai"
-                    Phase.DONE -> "Mukammal"
-                    Phase.FAILED -> "Fail ho gaya"
-                    Phase.CANCELLED -> "Cancel kar diya"
-                }
-                Text(title, color = TextLight, fontWeight = FontWeight.Bold)
-                if (st.phase == Phase.DOWNLOADING) {
+        Text("Downloads", color = TextLight, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        if (Store.items.isEmpty()) {
+            Text("Abhi koi download nahi.", color = TextLight, fontSize = 13.sp)
+        }
+        for (item in Store.items.toList()) {
+            ItemCard(item)
+        }
+    }
+}
+
+@Composable
+private fun ItemCard(item: Item) {
+    Surface(
+        color = Card,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(item.title, color = TextLight, fontWeight = FontWeight.Bold, maxLines = 2)
+
+            val label = when (item.status) {
+                Status.QUEUED -> "Qatar mein (${item.height}p)"
+                Status.DOWNLOADING -> "Download ho raha hai: ${item.percent.toInt()}%"
+                Status.PAUSED -> "Pause: ${item.percent.toInt()}%"
+                Status.CONVERTING -> "MP4 mein convert ho raha hai"
+                Status.DONE -> "Mukammal"
+                Status.FAILED -> "Fail ho gaya"
+                Status.STOPPED -> "Roka gaya"
+            }
+            Text(label, color = Accent, fontSize = 13.sp)
+
+            when (item.status) {
+                Status.DOWNLOADING, Status.PAUSED ->
                     LinearProgressIndicator(
-                        progress = { st.percent / 100f },
+                        progress = { item.percent / 100f },
                         modifier = Modifier.fillMaxWidth(),
                         color = Accent
                     )
-                } else if (st.phase == Phase.CONVERTING) {
+                Status.CONVERTING ->
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Accent)
-                }
-                if (st.message.isNotBlank()) {
-                    Text(st.message, color = TextLight, fontSize = 12.sp, maxLines = 6)
+                else -> {}
+            }
+
+            if (item.message.isNotBlank()) {
+                Text(item.message, color = TextLight, fontSize = 12.sp, maxLines = 4)
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (item.status) {
+                    Status.DOWNLOADING -> {
+                        Btn("Pause", true) { Engine.pause(item) }
+                        Btn("Stop & Save", false) { Engine.stopAndSave(item) }
+                    }
+                    Status.PAUSED, Status.FAILED -> {
+                        Btn("Resume", true) { Engine.resume(item) }
+                        Btn("Stop & Save", false) { Engine.stopAndSave(item) }
+                        Btn("Hata do", false) { Engine.remove(item) }
+                    }
+                    Status.QUEUED, Status.DONE, Status.STOPPED -> {
+                        Btn("Hata do", false) { Engine.remove(item) }
+                    }
+                    Status.CONVERTING -> {}
                 }
             }
         }
     }
+}
+
+@Composable
+private fun Btn(text: String, primary: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (primary) Accent else Bg,
+            contentColor = TextLight
+        )
+    ) { Text(text, fontSize = 13.sp) }
 }
