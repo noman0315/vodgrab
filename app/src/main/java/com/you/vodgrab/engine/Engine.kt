@@ -28,6 +28,29 @@ object Engine {
     var ready by mutableStateOf(false)
     var initError by mutableStateOf<String?>(null)
     val state = DownloadState()
+        var updating by mutableStateOf(false)
+    var updateMsg by mutableStateOf("")
+
+    fun updateYtDlp(ctx: Context) {
+        if (updating) return
+        updating = true
+        updateMsg = "Update ho raha hai..."
+        Thread {
+            try {
+                val r = YoutubeDL.getInstance()
+                    .updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.NIGHTLY)
+                val v = YoutubeDL.getInstance().version(ctx)
+                updateMsg = when (r) {
+                    YoutubeDL.UpdateStatus.DONE -> "Update ho gaya. Version: $v"
+                    YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Pehle se naya hai. Version: $v"
+                    else -> "Version: $v"
+                }
+            } catch (e: Exception) {
+                updateMsg = "Update fail: " + (e.message ?: e.toString()).takeLast(200)
+            }
+            updating = false
+        }.start()
+    }
 
     @Volatile private var cancelled = false
     @Volatile private var currentId: String? = null
