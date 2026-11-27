@@ -52,9 +52,21 @@ object Engine {
             try {
                 YoutubeDL.getInstance().init(app)
                 FFmpeg.getInstance().init(app)
+
+                // 12 ghante se purana update ho to khud update karen
+                val prefs = appCtx.getSharedPreferences("vg", Context.MODE_PRIVATE)
+                val last = prefs.getLong("lastUpdate", 0L)
+                if (System.currentTimeMillis() - last > 12 * 3600 * 1000L) {
+                    updating = true
+                    updateMsg = "yt-dlp update ho raha hai..."
+                    updateMsg = doUpdate()
+                    updating = false
+                }
+
                 ready = true
                 pump()
             } catch (e: Exception) {
+                updating = false
                 initError = e.message ?: e.toString()
             }
         }.start()
@@ -141,6 +153,32 @@ object Engine {
 
     // ---------- Download ----------
 
+    // Twitch/Kick: audio+video pehle se ek stream mein, to combined format.
+    // Baqi (YouTube waghera): alag video + alag audio, ffmpeg jor deta hai.
+    private fun formatFor(url: String, h: Int): String {
+        val u = url.lowercase()
+        return if (u.contains("twitch.tv") || u.contains("kick.com")) {
+            "b[height<=$h]/bv*[height<=$h]+ba/b"
+        } else {
+            "bv*[height<=$h]+ba/b[height<=$h]/b"
+        }
+    }
+
+    private fun runYtDlp(item: Item, dir: File) {
+        val req = YoutubeDLRequest(item.url)
+        req.addOption("-f", formatFor(item.url, item.height))
+        req.addOption("--hls-use-mpegts")
+        req.addOption("--restrict-filenames")
+        req.addOption("--no-playlist")
+        req.addOption("--continue")
+        req.addOption("-o", dir.absolutePath + "/" + item.id + "_%(title).60B.%(ext)s")
+
+        YoutubeDL.getInstance().execute(req, item.id) { progress, _, line ->
+            if (progress >= 0) item.percent = progress.coerceIn(0f, 100f)
+            item.message = line
+        }
+    }
+
     private fun process(item: Item) {
         val dir = tmpDir()
 
@@ -155,17 +193,21 @@ object Engine {
         Store.save()
 
         try {
-            val req = YoutubeDLRequest(item.url)
-            req.addOption("-f", "bv*[height<=${item.height}]+ba/b[height<=${item.height}]/b")
-            req.addOption("--hls-use-mpegts")
-            req.addOption("--restrict-filenames")
-            req.addOption("--no-playlist")
-            req.addOption("--continue")
-            req.addOption("-o", dir.absolutePath + "/" + item.id + "_%(title).60B.%(ext)s")
-
-            YoutubeDL.getInstance().execute(req, item.id) { progress, _, line ->
-                if (progress >= 0) item.percent = progress.coerceIn(0f, 100f)
-                item.message = line
+            try {
+                runYtDlp(item, dir)
+            } catch (e: Exception) {
+                val m = e.message ?: ""
+                val oldYtDlp = request == null &&
+                    (m.contains("Precondition", true) || m.contains("HTTP Error 400", true))
+                if (oldYtDlp) {
+                    item.message = "yt-dlp purana lag raha hai. Update karke dobara koshish ho rahi hai..."
+                    updating = true
+                    updateMsg = doUpdate()
+                    updating = false
+                    runYtDlp(item, dir)
+                } else {
+                    throw e
+                }
             }
         } catch (e: Exception) {
             if (request == null) {
@@ -217,7 +259,7 @@ object Engine {
 
             if (parts.size > 1) {
                 item.status = Status.STOPPED
-                item.message = "Is video ki audio aur video alag streams hain, adhoori save nahi ho sakti. Resume se poori karen."
+                item.message = "Is site (YouTube) ki video aur audio alag streams hain, adhoori save nahi ho sakti. Resume se poori karen."
                 Store.save()
                 return
             }
@@ -325,23 +367,29 @@ object Engine {
 
     // ---------- yt-dlp update ----------
 
+    private fun doUpdate(): String {
+        return try {
+            val r = YoutubeDL.getInstance()
+                .updateYoutubeDL(appCtx, YoutubeDL.UpdateChannel.NIGHTLY)
+            val v = YoutubeDL.getInstance().version(appCtx)
+            appCtx.getSharedPreferences("vg", Context.MODE_PRIVATE)
+                .edit().putLong("lastUpdate", System.currentTimeMillis()).apply()
+            when (r) {
+                YoutubeDL.UpdateStatus.DONE -> "Update ho gaya. Version: $v"
+                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Pehle se naya hai. Version: $v"
+                else -> "Version: $v"
+            }
+        } catch (e: Exception) {
+            "Update fail: " + (e.message ?: e.toString()).takeLast(200)
+        }
+    }
+
     fun updateYtDlp(ctx: Context) {
         if (updating) return
         updating = true
         updateMsg = "Update ho raha hai..."
         Thread {
-            try {
-                val r = YoutubeDL.getInstance()
-                    .updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.NIGHTLY)
-                val v = YoutubeDL.getInstance().version(ctx)
-                updateMsg = when (r) {
-                    YoutubeDL.UpdateStatus.DONE -> "Update ho gaya. Version: $v"
-                    YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Pehle se naya hai. Version: $v"
-                    else -> "Version: $v"
-                }
-            } catch (e: Exception) {
-                updateMsg = "Update fail: " + (e.message ?: e.toString()).takeLast(200)
-            }
+            updateMsg = doUpdate()
             updating = false
         }.start()
     }
