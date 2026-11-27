@@ -61,6 +61,14 @@ fun HomeScreen() {
                 color = TextLight
             )
         }
+                Button(
+            onClick = { Engine.updateYtDlp(ctx.applicationContext) },
+            enabled = Engine.ready && !Engine.updating && !busy,
+            colors = ButtonDefaults.buttonColors(containerColor = Card, contentColor = TextLight)
+        ) { Text(if (Engine.updating) "Update ho raha hai..." else "yt-dlp update") }
+        if (Engine.updateMsg.isNotBlank()) {
+            Text(Engine.updateMsg, color = TextLight, fontSize = 12.sp)
+        }
 
         OutlinedTextField(
             value = url,
