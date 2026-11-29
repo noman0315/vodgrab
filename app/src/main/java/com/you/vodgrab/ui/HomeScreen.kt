@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.you.vodgrab.data.Item
@@ -39,6 +41,8 @@ fun HomeScreen() {
     val ctx = LocalContext.current
     var url by remember { mutableStateOf("") }
     var height by remember { mutableStateOf(720) }
+    var live by remember { mutableStateOf(false) }
+    var limitText by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -72,27 +76,38 @@ fun HomeScreen() {
         OutlinedTextField(
             value = url,
             onValueChange = { url = it },
-            label = { Text("Video ya VOD ka link") },
+            label = { Text("Video, VOD ya live ka link") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
 
+        Text("Qisam", color = TextLight)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Choice("VOD / Video", !live) { live = false }
+            Choice("Live stream", live) { live = true }
+        }
+
         Text("Quality", color = TextLight)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             listOf(1080, 720).forEach { h ->
-                Button(
-                    onClick = { height = h },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (height == h) Accent else Card,
-                        contentColor = TextLight
-                    )
-                ) { Text("${h}p") }
+                Choice("${h}p", height == h) { height = h }
             }
         }
 
+        OutlinedTextField(
+            value = limitText,
+            onValueChange = { limitText = it },
+            label = { Text("Size limit GB mein (khali = koi limit nahi)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth()
+        )
+
         Button(
             onClick = {
-                Engine.add(url.trim(), height)
+                val gb = limitText.replace(',', '.').toDoubleOrNull()
+                val limitMb = if (gb != null && gb > 0) (gb * 1024).toInt() else 0
+                Engine.add(url.trim(), height, live, limitMb)
                 url = ""
             },
             enabled = url.isNotBlank(),
@@ -118,12 +133,16 @@ private fun ItemCard(item: Item) {
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(item.title, color = TextLight, fontWeight = FontWeight.Bold, maxLines = 2)
+            val tag = if (item.live) "[LIVE] " else ""
+            Text(tag + item.title, color = TextLight, fontWeight = FontWeight.Bold, maxLines = 2)
 
             val label = when (item.status) {
                 Status.QUEUED -> "Qatar mein (${item.height}p)"
-                Status.DOWNLOADING -> "Download ho raha hai: ${item.percent.toInt()}%"
-                Status.PAUSED -> "Pause: ${item.percent.toInt()}%"
+                Status.DOWNLOADING ->
+                    if (item.live) "Live record ho rahi hai: ${item.sizeMb} MB"
+                    else "Download ho raha hai: ${item.percent.toInt()}% (${item.sizeMb} MB)"
+                Status.PAUSED -> "Pause: ${item.sizeMb} MB"
+                Status.LIMIT_REACHED -> "Size limit poori, save ho raha hai"
                 Status.CONVERTING -> "MP4 mein convert ho raha hai"
                 Status.DONE -> "Mukammal"
                 Status.FAILED -> "Fail ho gaya"
@@ -131,14 +150,23 @@ private fun ItemCard(item: Item) {
             }
             Text(label, color = Accent, fontSize = 13.sp)
 
+            if (item.limitMb > 0) {
+                val gb = item.limitMb / 1024.0
+                Text("Limit: ${"%.1f".format(gb)} GB", color = TextLight, fontSize = 12.sp)
+            }
+
             when (item.status) {
                 Status.DOWNLOADING, Status.PAUSED ->
-                    LinearProgressIndicator(
-                        progress = { item.percent / 100f },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = Accent
-                    )
-                Status.CONVERTING ->
+                    if (item.live) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Accent)
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { item.percent / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Accent
+                        )
+                    }
+                Status.CONVERTING, Status.LIMIT_REACHED ->
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Accent)
                 else -> {}
             }
@@ -161,11 +189,22 @@ private fun ItemCard(item: Item) {
                     Status.QUEUED, Status.DONE, Status.STOPPED -> {
                         Btn("Hata do", false) { Engine.remove(item) }
                     }
-                    Status.CONVERTING -> {}
+                    Status.CONVERTING, Status.LIMIT_REACHED -> {}
                 }
             }
         }
     }
+}
+
+@Composable
+private fun Choice(text: String, selected: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected) Accent else Card,
+            contentColor = TextLight
+        )
+    ) { Text(text) }
 }
 
 @Composable
