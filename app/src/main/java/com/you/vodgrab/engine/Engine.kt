@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
+import com.you.vodgrab.data.AppLog
 
 object Engine {
     var ready by mutableStateOf(false)
@@ -46,6 +47,7 @@ object Engine {
 
     fun init(app: Application) {
         appCtx = app.applicationContext
+        AppLog.init(appCtx)
         Store.load(app)
         for (it in Store.items.toList()) {
             if (it.status == Status.DOWNLOADING ||
@@ -91,6 +93,7 @@ object Engine {
             limitMb = limitMb
         )
         Store.items.add(0, item)
+        AppLog.add(item.id, "Naya item: ${item.url} | live=$live | ${height}p | limit=${limitMb}MB")
         Store.save()
         pump()
     }
@@ -209,6 +212,7 @@ object Engine {
                         bytes >= item.limitMb.toLong() * 1048576L
                     ) {
                         request = "limit"
+                        AppLog.add(item.id, "Limit hit: $bytes bytes (${item.sizeMb} MB)")
                         killDownload(item)
                     }
                     Thread.sleep(2000)
@@ -261,7 +265,13 @@ object Engine {
         item.status = Status.DOWNLOADING
         item.message = ""
         Store.save()
+        
 
+        AppLog.add(
+            item.id,
+            "Download shuru: seg=${item.seg} | khali jagah=" +
+                ((appCtx.getExternalFilesDir(null)?.usableSpace ?: 0L) / 1048576L) + " MB"
+        )
         val watcher = startWatcher(item, dir)
         try {
             try {
@@ -284,7 +294,9 @@ object Engine {
             if (request == null) {
                 watcher.interrupt()
                 item.status = Status.FAILED
-                item.message = (e.message ?: e.toString()).takeLast(400)
+                item.message = (e.message ?: e.toString()).takeLast(1500)
+                AppLog.add(item.id, "Save/convert ERROR: " + (e.message ?: e.toString()))
+                AppLog.add(item.id, "yt-dlp ERROR: " + (e.message ?: e.toString()))
                 Store.save()
                 return
             }
@@ -330,7 +342,10 @@ object Engine {
         val src = pickSource(dir, item.id)
         if (src == null) {
             item.status = Status.FAILED
-            item.message = "Download hui file nahi mili."
+            val names = dir.listFiles { f -> f.name.startsWith(item.id) }
+                ?.joinToString("\n") { it.name + " (" + it.length() + " bytes)" } ?: "(kuch nahi)"
+            item.message = "Download hui file nahi mili. Folder mein:\n$names"
+            AppLog.add(item.id, item.message)
             Store.save()
             return
         }
@@ -436,6 +451,11 @@ object Engine {
         item.message = "MP4 ban rahi hai..."
         Store.save()
         Notif.update(appCtx, "MP4 ban rahi hai...")
+        AppLog.add(
+            item.id,
+            "Convert shuru: $desc | khali jagah=" +
+                ((appCtx.getExternalFilesDir(null)?.usableSpace ?: 0L) / 1048576L) + " MB"
+        )
 
         val out = File(dir, base + "_out.mp4")
         try {
@@ -493,11 +513,16 @@ object Engine {
         val tail = StringBuilder()
         p.inputStream.bufferedReader().forEachLine { line ->
             tail.append(line).append('\n')
-            if (tail.length > 600) tail.delete(0, tail.length - 600)
+            if (tail.length > 2500) tail.delete(0, tail.length - 2500)
         }
         val code = p.waitFor()
         ffProcess = null
-        if (code != 0) item.message = "ffmpeg error ($code): " + tail.toString().takeLast(350)
+        AppLog.add(
+            item.id,
+            "ffmpeg adts=$adts exit=$code\nCMD: " + cmd.joinToString(" ") +
+                "\nOUT: " + tail.toString()
+        )
+        if (code != 0) item.message = "ffmpeg error ($code): " + tail.toString().takeLast(900)
         return code == 0 && out.exists() && out.length() > 0
     }
 
