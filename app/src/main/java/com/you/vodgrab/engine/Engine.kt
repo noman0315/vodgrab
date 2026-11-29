@@ -370,7 +370,8 @@ object Engine {
         }
 
         val parts = (dir.listFiles { f ->
-            f.name.startsWith(item.id) && f.name.endsWith(".part") && f.length() > 0
+        f.name.startsWith(item.id) && f.name.endsWith(".part") &&
+            !f.name.contains("-Frag") && f.length() > 0
         }?.toList() ?: emptyList()).sortedBy { it.name }
 
         if (parts.isEmpty()) {
@@ -389,9 +390,6 @@ object Engine {
         for (f in inputs) {
             pre += listOf("-i", f.absolutePath)
         }
-        if (inputs.size > 1) {
-            pre += listOf("-map", "0", "-map", "1", "-shortest")
-        }
         convertAndSave(item, dir, pre, base, inputs.joinToString(", ") { it.name }, doneNote)
     }
 
@@ -400,7 +398,7 @@ object Engine {
         for (n in 1..item.seg) {
             val prefix = item.id + "_s" + n + "_"
             val files = dir.listFiles { f ->
-                f.name.startsWith(prefix) &&
+                f.name.startsWith(prefix) && !f.name.contains("-Frag") &&
                     !f.name.endsWith(".ytdl") &&
                     !f.name.endsWith(".temp") &&
                     !f.name.endsWith("_out.mp4") &&
@@ -502,7 +500,12 @@ object Engine {
 
         val cmd = mutableListOf(bin.absolutePath, "-y")
         cmd += pre
-        cmd += listOf("-c", "copy")
+        val nIn = pre.count { it == "-i" }
+        for (i in 0 until nIn) {
+        cmd += listOf("-map", "$i:v?", "-map", "$i:a?")
+        }
+        if (nIn > 1) cmd += "-shortest"
+        cmd += listOf("-dn", "-c", "copy")
         if (adts) cmd += listOf("-bsf:a", "aac_adtstoasc")
         cmd += listOf("-movflags", "+faststart", out.absolutePath)
 
