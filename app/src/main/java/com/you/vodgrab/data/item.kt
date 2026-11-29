@@ -9,21 +9,28 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-enum class Status { QUEUED, DOWNLOADING, PAUSED, CONVERTING, DONE, FAILED, STOPPED }
+enum class Status {
+    QUEUED, DOWNLOADING, PAUSED, LIMIT_REACHED, CONVERTING, DONE, FAILED, STOPPED
+}
 
 class Item(
     val id: String,
     val url: String,
     val height: Int,
+    val live: Boolean = false,
+    val limitMb: Int = 0,
+    seg: Int = 0,
     title: String = url,
     status: Status = Status.QUEUED,
     percent: Float = 0f,
     message: String = ""
 ) {
+    var seg by mutableStateOf(seg)
     var title by mutableStateOf(title)
     var status by mutableStateOf(status)
     var percent by mutableStateOf(percent)
     var message by mutableStateOf(message)
+    var sizeMb by mutableStateOf(0)
 
     @Volatile
     var stopOnStart = false
@@ -46,6 +53,9 @@ object Store {
                         id = o.getString("id"),
                         url = o.getString("url"),
                         height = o.getInt("height"),
+                        live = o.optBoolean("live", false),
+                        limitMb = o.optInt("limitMb", 0),
+                        seg = o.optInt("seg", 0),
                         title = o.optString("title", o.getString("url")),
                         status = Status.valueOf(o.getString("status")),
                         percent = o.optDouble("percent", 0.0).toFloat(),
@@ -67,6 +77,9 @@ object Store {
                 o.put("id", it.id)
                 o.put("url", it.url)
                 o.put("height", it.height)
+                o.put("live", it.live)
+                o.put("limitMb", it.limitMb)
+                o.put("seg", it.seg)
                 o.put("title", it.title)
                 o.put("status", it.status.name)
                 o.put("percent", it.percent.toDouble())
