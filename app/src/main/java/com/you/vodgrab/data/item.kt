@@ -23,7 +23,10 @@ class Item(
     title: String = url,
     status: Status = Status.QUEUED,
     percent: Float = 0f,
-    message: String = ""
+    message: String = "",
+    fromStart: Boolean = false,
+    vodId: String = "",
+    catchup: Int = 0
 ) {
     var seg by mutableStateOf(seg)
     var title by mutableStateOf(title)
@@ -31,6 +34,12 @@ class Item(
     var percent by mutableStateOf(percent)
     var message by mutableStateOf(message)
     var sizeMb by mutableStateOf(0)
+
+    // Live "shuru se" ke liye: catchup 0 = abhi shuru nahi, 1 = VOD utar raha hai, 2 = VOD mukammal
+    var fromStart by mutableStateOf(fromStart)
+    var vodId: String = vodId
+    var catchup by mutableStateOf(catchup)
+    var startNote by mutableStateOf("")
 
     @Volatile
     var stopOnStart = false
@@ -59,7 +68,10 @@ object Store {
                         title = o.optString("title", o.getString("url")),
                         status = Status.valueOf(o.getString("status")),
                         percent = o.optDouble("percent", 0.0).toFloat(),
-                        message = o.optString("message", "")
+                        message = o.optString("message", ""),
+                        fromStart = o.optBoolean("fromStart", false),
+                        vodId = o.optString("vodId", ""),
+                        catchup = o.optInt("catchup", 0)
                     )
                 )
             }
@@ -84,6 +96,9 @@ object Store {
                 o.put("status", it.status.name)
                 o.put("percent", it.percent.toDouble())
                 o.put("message", it.message)
+                o.put("fromStart", it.fromStart)
+                o.put("vodId", it.vodId)
+                o.put("catchup", it.catchup)
                 arr.put(o)
             }
             f.writeText(arr.toString())
