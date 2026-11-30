@@ -252,7 +252,7 @@ object Engine {
             AppLog.add(item.id, "VOD talash ($chan)\nNateeja: " + (line ?: "(kuch nahi)\n" + r.out.takeLast(500)))
             if (line == null) return null
             val parts = line.split("|")
-            if (parts.size >= 3 && parts[2].trim() == "is_live") parts[1].trim() else null
+            if (parts.size >= 3 && parts[2].trim() == "is_live") parts[1].trim().removePrefix("v") else null
         } catch (e: Exception) {
             AppLog.add(item.id, "VOD talash ERROR: " + (e.message ?: e.toString()).takeLast(800))
             null
@@ -303,7 +303,14 @@ object Engine {
             }
         }
     }
-
+    private fun liveUrl(item: Item): String {
+        val login = Regex("twitch\\.tv/([A-Za-z0-9_]+)").find(item.url)?.groupValues?.get(1)
+        return if (login != null && !login.equals("videos", true)) {
+            "https://www.twitch.tv/$login"
+        } else {
+            item.url
+        }
+    }
     private fun process(item: Item) {
         val dir = tmpDir()
 
@@ -353,7 +360,7 @@ object Engine {
                     Store.save()
                     AppLog.add(item.id, "VOD ka hissa mukammal. Ab live ke sath chal rahi hai.")
                     try {
-                        download(item, dir, item.url, item.id + "_s2_")
+                        download(item, dir, liveUrl(item), item.id + "_s2_")
                     } catch (e: Exception) {
                         val m = e.message ?: ""
                         val offline = request == null &&
