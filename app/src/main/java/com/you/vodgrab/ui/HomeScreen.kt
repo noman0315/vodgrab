@@ -48,6 +48,7 @@ fun HomeScreen() {
     var url by remember { mutableStateOf("") }
     var height by remember { mutableStateOf(720) }
     var live by remember { mutableStateOf(false) }
+    var fromStart by remember { mutableStateOf(true) }
     var limitText by remember { mutableStateOf("") }
     var showLog by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf("") }
@@ -94,7 +95,13 @@ fun HomeScreen() {
             Choice("VOD / Video", !live) { live = false }
             Choice("Live stream", live) { live = true }
         }
-
+        if (live) {
+            Text("Live kahan se shuru ho", color = TextLight)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Choice("Shuru se (Twitch)", fromStart) { fromStart = true }
+                Choice("Abhi se", !fromStart) { fromStart = false }
+            }
+        }
         Text("Quality", color = TextLight)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             listOf(1080, 720).forEach { h ->
@@ -115,7 +122,7 @@ fun HomeScreen() {
             onClick = {
                 val gb = limitText.replace(',', '.').toDoubleOrNull()
                 val limitMb = if (gb != null && gb > 0) (gb * 1024).toInt() else 0
-                Engine.add(url.trim(), height, live, limitMb)
+                Engine.add(url.trim(), height, live, limitMb, live && fromStart)
                 url = ""
             },
             enabled = url.isNotBlank(),
@@ -184,7 +191,11 @@ private fun ItemCard(item: Item) {
             val label = when (item.status) {
                 Status.QUEUED -> "Qatar mein (${item.height}p)"
                 Status.DOWNLOADING ->
-                    if (item.live) "Live record ho rahi hai: ${item.sizeMb} MB"
+                    if (item.live && item.fromStart && item.catchup == 1)
+                        "Shuru se download ho raha hai: ${item.sizeMb} MB"
+                    else if (item.live && item.fromStart && item.catchup == 2)
+                        "Shuru ka hissa mukammal, ab live ke sath: ${item.sizeMb} MB"
+                    else if (item.live) "Live record ho rahi hai: ${item.sizeMb} MB"
                     else "Download ho raha hai: ${item.percent.toInt()}% (${item.sizeMb} MB)"
                 Status.PAUSED -> "Pause: ${item.sizeMb} MB"
                 Status.LIMIT_REACHED -> "Size limit poori, save ho raha hai"
@@ -194,7 +205,9 @@ private fun ItemCard(item: Item) {
                 Status.STOPPED -> "Roka gaya"
             }
             Text(label, color = Accent, fontSize = 13.sp)
-
+            if (item.startNote.isNotBlank()) {
+                Text(item.startNote, color = TextLight, fontSize = 12.sp)
+            }
             if (item.limitMb > 0) {
                 val gb = item.limitMb / 1024.0
                 Text("Limit: ${"%.1f".format(gb)} GB", color = TextLight, fontSize = 12.sp)
