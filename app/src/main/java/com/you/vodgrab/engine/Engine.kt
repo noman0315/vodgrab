@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import com.you.vodgrab.data.AppLog
 import com.you.vodgrab.data.Item
 import com.you.vodgrab.data.Status
 import com.you.vodgrab.data.Store
@@ -24,7 +25,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
-import com.you.vodgrab.data.AppLog
 
 object Engine {
     var ready by mutableStateOf(false)
@@ -84,16 +84,20 @@ object Engine {
 
     // ---------- Buttons ke kaam ----------
 
-    fun add(url: String, height: Int, live: Boolean, limitMb: Int) {
+    fun add(url: String, height: Int, live: Boolean, limitMb: Int, fromStart: Boolean) {
         val item = Item(
             id = "vg_" + System.currentTimeMillis(),
             url = url,
             height = height,
             live = live,
-            limitMb = limitMb
+            limitMb = limitMb,
+            fromStart = fromStart
         )
         Store.items.add(0, item)
-        AppLog.add(item.id, "Naya item: ${item.url} | live=$live | ${height}p | limit=${limitMb}MB")
+        AppLog.add(
+            item.id,
+            "Naya item: $url | live=$live | fromStart=$fromStart | ${height}p | limit=${limitMb}MB"
+        )
         Store.save()
         pump()
     }
@@ -188,6 +192,9 @@ object Engine {
     private fun tmpDir(): File =
         File(appCtx.getExternalFilesDir(null) ?: appCtx.filesDir, "tmp").apply { mkdirs() }
 
+    private fun freeMb(): Long =
+        (appCtx.getExternalFilesDir(null)?.usableSpace ?: 0L) / 1048576L
+
     // ---------- Size watcher ----------
 
     private fun dirBytes(dir: File, id: String): Long {
@@ -225,6 +232,33 @@ object Engine {
         return t
     }
 
+    // ---------- Twitch: chalta hua VOD dhundhna ----------
+
+    private fun findLiveVod(item: Item): String? {
+        val login = Regex("twitch\\.tv/([A-Za-z0-9_]+)").find(item.url)?.groupValues?.get(1)
+        if (login == null || login.equals("videos", true)) {
+            AppLog.add(item.id, "VOD talash: Twitch channel ka link nahi hai.")
+            return null
+        }
+        val chan = "https://www.twitch.tv/$login/videos?filter=archives&sort=time"
+        return try {
+            val req = YoutubeDLRequest(chan)
+            req.addOption("--playlist-items", "1")
+            req.addOption("--skip-download")
+            req.addOption("--no-warnings")
+            req.addOption("--print", "VG|%(id)s|%(live_status)s")
+            val r = YoutubeDL.getInstance().execute(req, item.id + "_find") { _, _, _ -> }
+            val line = r.out.lines().firstOrNull { it.startsWith("VG|") }
+            AppLog.add(item.id, "VOD talash ($chan)\nNateeja: " + (line ?: "(kuch nahi)\n" + r.out.takeLast(500)))
+            if (line == null) return null
+            val parts = line.split("|")
+            if (parts.size >= 3 && parts[2].trim() == "is_live") parts[1].trim() else null
+        } catch (e: Exception) {
+            AppLog.add(item.id, "VOD talash ERROR: " + (e.message ?: e.toString()).takeLast(800))
+            null
+        }
+    }
+
     // ---------- Download ----------
 
     private fun formatFor(url: String, h: Int, live: Boolean): String {
@@ -236,10 +270,9 @@ object Engine {
         }
     }
 
-    private fun runYtDlp(item: Item, dir: File) {
-        val prefix = if (item.live) item.id + "_s" + item.seg + "_" else item.id + "_"
-        val req = YoutubeDLRequest(item.url)
-        req.addOption("-f", formatFor(item.url, item.height, item.live))
+    private fun runYtDlp(item: Item, dir: File, url: String, prefix: String) {
+        val req = YoutubeDLRequest(url)
+        req.addOption("-f", formatFor(url, item.height, item.live))
         req.addOption("--hls-use-mpegts")
         req.addOption("--restrict-filenames")
         req.addOption("--no-playlist")
@@ -252,6 +285,25 @@ object Engine {
         }
     }
 
+    private fun download(item: Item, dir: File, url: String, prefix: String) {
+        try {
+            runYtDlp(item, dir, url, prefix)
+        } catch (e: Exception) {
+            val m = e.message ?: ""
+            val oldYtDlp = request == null &&
+                (m.contains("Precondition", true) || m.contains("HTTP Error 400", true))
+            if (oldYtDlp) {
+                item.message = "yt-dlp purana lag raha hai. Update karke dobara koshish ho rahi hai..."
+                updating = true
+                updateMsg = doUpdate()
+                updating = false
+                runYtDlp(item, dir, url, prefix)
+            } else {
+                throw e
+            }
+        }
+    }
+
     private fun process(item: Item) {
         val dir = tmpDir()
 
@@ -261,41 +313,67 @@ object Engine {
             return
         }
 
-        if (item.live) item.seg = item.seg + 1
+        // Live "shuru se": pehle chalta hua VOD dhundhen
+        if (item.live && item.fromStart && item.catchup == 0) {
+            item.status = Status.DOWNLOADING
+            item.message = "Stream ka VOD dhundha ja raha hai..."
+            Store.save()
+            val vid = findLiveVod(item)
+            if (vid != null) {
+                item.vodId = vid
+                item.catchup = 1
+                item.seg = 1
+            } else {
+                item.fromStart = false
+                item.startNote = "Chalta hua VOD nahi mila (streamer ne past broadcasts band kiye ho sakte hain, ya Twitch link nahi). Isliye abhi se record ho rahi hai."
+                AppLog.add(item.id, item.startNote)
+            }
+            Store.save()
+        }
+
+        val catching = item.live && item.fromStart && item.catchup == 1
+        if (item.live && !catching) item.seg = item.seg + 1
         item.status = Status.DOWNLOADING
         item.message = ""
         Store.save()
-        
 
         AppLog.add(
             item.id,
-            "Download shuru: seg=${item.seg} | khali jagah=" +
-                ((appCtx.getExternalFilesDir(null)?.usableSpace ?: 0L) / 1048576L) + " MB"
+            "Download shuru: seg=${item.seg} catchup=${item.catchup} | khali jagah=${freeMb()} MB"
         )
         val watcher = startWatcher(item, dir)
         try {
-            try {
-                runYtDlp(item, dir)
-            } catch (e: Exception) {
-                val m = e.message ?: ""
-                val oldYtDlp = request == null &&
-                    (m.contains("Precondition", true) || m.contains("HTTP Error 400", true))
-                if (oldYtDlp) {
-                    item.message = "yt-dlp purana lag raha hai. Update karke dobara koshish ho rahi hai..."
-                    updating = true
-                    updateMsg = doUpdate()
-                    updating = false
-                    runYtDlp(item, dir)
-                } else {
-                    throw e
+            if (catching) {
+                AppLog.add(item.id, "Shuru se download: VOD ${item.vodId}")
+                download(item, dir, "https://www.twitch.tv/videos/" + item.vodId, item.id + "_s1_")
+
+                if (request == null) {
+                    item.catchup = 2
+                    item.seg = 2
+                    Store.save()
+                    AppLog.add(item.id, "VOD ka hissa mukammal. Ab live ke sath chal rahi hai.")
+                    try {
+                        download(item, dir, item.url, item.id + "_s2_")
+                    } catch (e: Exception) {
+                        val m = e.message ?: ""
+                        val offline = request == null &&
+                            (m.contains("not currently live", true) || m.contains("offline", true))
+                        if (offline) {
+                            AppLog.add(item.id, "Stream khatam ho chuki hai. Save kiya ja raha hai.")
+                        } else {
+                            throw e
+                        }
+                    }
                 }
+            } else {
+                val prefix = if (item.live) item.id + "_s" + item.seg + "_" else item.id + "_"
+                download(item, dir, item.url, prefix)
             }
         } catch (e: Exception) {
             if (request == null) {
                 watcher.interrupt()
                 item.status = Status.FAILED
                 item.message = (e.message ?: e.toString()).takeLast(1500)
-                AppLog.add(item.id, "Save/convert ERROR: " + (e.message ?: e.toString()))
                 AppLog.add(item.id, "yt-dlp ERROR: " + (e.message ?: e.toString()))
                 Store.save()
                 return
@@ -306,7 +384,9 @@ object Engine {
         when (request) {
             "pause" -> {
                 item.status = Status.PAUSED
-                item.message = if (item.live) {
+                item.message = if (item.live && item.catchup == 1) {
+                    "Pause hai. Resume se VOD ka hissa wahin se chale ga."
+                } else if (item.live) {
                     "Live ruki hai. Resume se naya hissa shuru hoga (beech ka hissa wapas nahi aata)."
                 } else {
                     "Pause hai. Resume dabane par wahin se chale ga."
@@ -341,9 +421,9 @@ object Engine {
     private fun finishNormal(item: Item, dir: File) {
         val src = pickSource(dir, item.id)
         if (src == null) {
-            item.status = Status.FAILED
             val names = dir.listFiles { f -> f.name.startsWith(item.id) }
                 ?.joinToString("\n") { it.name + " (" + it.length() + " bytes)" } ?: "(kuch nahi)"
+            item.status = Status.FAILED
             item.message = "Download hui file nahi mili. Folder mein:\n$names"
             AppLog.add(item.id, item.message)
             Store.save()
@@ -370,8 +450,8 @@ object Engine {
         }
 
         val parts = (dir.listFiles { f ->
-        f.name.startsWith(item.id) && f.name.endsWith(".part") &&
-            !f.name.contains("-Frag") && f.length() > 0
+            f.name.startsWith(item.id) && f.name.endsWith(".part") &&
+                !f.name.contains("-Frag") && f.length() > 0
         }?.toList() ?: emptyList()).sortedBy { it.name }
 
         if (parts.isEmpty()) {
@@ -436,7 +516,9 @@ object Engine {
             list.writeText(sources.joinToString("\n") { "file '" + it.absolutePath + "'" })
             pre = listOf("-f", "concat", "-safe", "0", "-i", list.absolutePath)
         }
-        val liveNote = note ?: if (sources.size > 1) "Live ke ${sources.size} hisse jore gaye." else null
+        val liveNote = note
+            ?: (if (item.startNote.isNotBlank()) item.startNote else null)
+            ?: (if (sources.size > 1) "Live ke ${sources.size} hisse jore gaye." else null)
         convertAndSave(item, dir, pre, base, sources.joinToString(", ") { it.name }, liveNote)
     }
 
@@ -449,11 +531,7 @@ object Engine {
         item.message = "MP4 ban rahi hai..."
         Store.save()
         Notif.update(appCtx, "MP4 ban rahi hai...")
-        AppLog.add(
-            item.id,
-            "Convert shuru: $desc | khali jagah=" +
-                ((appCtx.getExternalFilesDir(null)?.usableSpace ?: 0L) / 1048576L) + " MB"
-        )
+        AppLog.add(item.id, "Convert shuru: $desc | khali jagah=${freeMb()} MB")
 
         val out = File(dir, base + "_out.mp4")
         try {
@@ -472,7 +550,8 @@ object Engine {
             dir.listFiles { f -> f.name.startsWith(item.id) }?.forEach { it.delete() }
         } catch (e: Exception) {
             item.status = Status.FAILED
-            item.message = (e.message ?: e.toString()).takeLast(300)
+            item.message = (e.message ?: e.toString()).takeLast(1500)
+            AppLog.add(item.id, "Save/convert ERROR: " + (e.message ?: e.toString()))
         }
         Store.save()
     }
@@ -502,7 +581,7 @@ object Engine {
         cmd += pre
         val nIn = pre.count { it == "-i" }
         for (i in 0 until nIn) {
-        cmd += listOf("-map", "$i:v?", "-map", "$i:a?")
+            cmd += listOf("-map", "$i:v?", "-map", "$i:a?")
         }
         if (nIn > 1) cmd += "-shortest"
         cmd += listOf("-dn", "-c", "copy")
