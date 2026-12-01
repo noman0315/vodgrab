@@ -16,6 +16,7 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.you.vodgrab.data.AppLog
 import com.you.vodgrab.data.Item
+import com.you.vodgrab.data.Prefs
 import com.you.vodgrab.data.Status
 import com.you.vodgrab.data.Store
 import com.you.vodgrab.service.DownloadService
@@ -31,6 +32,7 @@ object Engine {
     var initError by mutableStateOf<String?>(null)
     var updating by mutableStateOf(false)
     var updateMsg by mutableStateOf("")
+    var ytVersion by mutableStateOf("")
 
     private lateinit var appCtx: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -42,12 +44,14 @@ object Engine {
     @Volatile private var request: String? = null
     @Volatile private var ffProcess: Process? = null
     @Volatile private var serviceOn = false
+    @Volatile private var cancelEnc = false
 
     // ---------- Shuruaat ----------
 
     fun init(app: Application) {
         appCtx = app.applicationContext
         AppLog.init(appCtx)
+        Prefs.init(appCtx)
         Store.load(app)
         for (it in Store.items.toList()) {
             if (it.status == Status.DOWNLOADING ||
@@ -66,11 +70,15 @@ object Engine {
 
                 val prefs = appCtx.getSharedPreferences("vg", Context.MODE_PRIVATE)
                 val last = prefs.getLong("lastUpdate", 0L)
-                if (System.currentTimeMillis() - last > 12 * 3600 * 1000L) {
+                if (Prefs.autoUpdate && System.currentTimeMillis() - last > 12 * 3600 * 1000L) {
                     updating = true
                     updateMsg = "yt-dlp update ho raha hai..."
                     updateMsg = doUpdate()
                     updating = false
+                }
+                try {
+                    ytVersion = YoutubeDL.getInstance().version(appCtx).toString()
+                } catch (_: Exception) {
                 }
 
                 ready = true
@@ -84,19 +92,24 @@ object Engine {
 
     // ---------- Buttons ke kaam ----------
 
-    fun add(url: String, height: Int, live: Boolean, limitMb: Int, fromStart: Boolean) {
+    fun add(
+        url: String, height: Int, live: Boolean, limitMb: Int,
+        fromStart: Boolean, bitrate: Int
+    ) {
         val item = Item(
             id = "vg_" + System.currentTimeMillis(),
             url = url,
             height = height,
             live = live,
             limitMb = limitMb,
-            fromStart = fromStart
+            fromStart = fromStart,
+            bitrate = bitrate
         )
         Store.items.add(0, item)
         AppLog.add(
             item.id,
-            "Naya item: $url | live=$live | fromStart=$fromStart | ${height}p | limit=${limitMb}MB"
+            "Naya item: $url | live=$live | fromStart=$fromStart | ${height}p | " +
+                "bitrate=$bitrate | limit=${limitMb}MB"
         )
         Store.save()
         pump()
@@ -131,6 +144,14 @@ object Engine {
         }
     }
 
+    // Encode chhor kar original quality mein save karo
+    fun cancelEncode(item: Item) {
+        if (item.status == Status.CONVERTING && item.bitrate > 0) {
+            cancelEnc = true
+            ffProcess?.destroy()
+        }
+    }
+
     fun remove(item: Item) {
         if (item.status == Status.DOWNLOADING ||
             item.status == Status.CONVERTING ||
@@ -148,6 +169,27 @@ object Engine {
             YoutubeDL.getInstance().destroyProcessById(item.id)
         } catch (_: Exception) {
         }
+    }
+
+    // ---------- Storage ----------
+
+    fun storageInfo(): String {
+        var tmp = 0L
+        tmpDir().listFiles()?.forEach { tmp += it.length() }
+        return "Khali jagah: ${freeMb()} MB | Temp files: ${tmp / 1048576L} MB"
+    }
+
+    fun cleanTemp(): String {
+        if (active != null) return "Download chal raha hai, abhi saaf nahi ho sakta."
+        val ids = Store.items.map { it.id }
+        var freed = 0L
+        tmpDir().listFiles()?.forEach { f ->
+            if (ids.none { f.name.startsWith(it) }) {
+                freed += f.length()
+                f.delete()
+            }
+        }
+        return "Temp saaf: ${freed / 1048576L} MB azaad hue"
     }
 
     // ---------- Service (background) ----------
@@ -249,13 +291,29 @@ object Engine {
             req.addOption("--print", "VG|%(id)s|%(live_status)s")
             val r = YoutubeDL.getInstance().execute(req, item.id + "_find") { _, _, _ -> }
             val line = r.out.lines().firstOrNull { it.startsWith("VG|") }
-            AppLog.add(item.id, "VOD talash ($chan)\nNateeja: " + (line ?: "(kuch nahi)\n" + r.out.takeLast(500)))
+            AppLog.add(
+                item.id,
+                "VOD talash ($chan)\nNateeja: " + (line ?: "(kuch nahi)\n" + r.out.takeLast(500))
+            )
             if (line == null) return null
             val parts = line.split("|")
-            if (parts.size >= 3 && parts[2].trim() == "is_live") parts[1].trim().removePrefix("v") else null
+            if (parts.size >= 3 && parts[2].trim() == "is_live") {
+                parts[1].trim().removePrefix("v")
+            } else {
+                null
+            }
         } catch (e: Exception) {
             AppLog.add(item.id, "VOD talash ERROR: " + (e.message ?: e.toString()).takeLast(800))
             null
+        }
+    }
+
+    private fun liveUrl(item: Item): String {
+        val login = Regex("twitch\\.tv/([A-Za-z0-9_]+)").find(item.url)?.groupValues?.get(1)
+        return if (login != null && !login.equals("videos", true)) {
+            "https://www.twitch.tv/$login"
+        } else {
+            item.url
         }
     }
 
@@ -303,14 +361,7 @@ object Engine {
             }
         }
     }
-    private fun liveUrl(item: Item): String {
-        val login = Regex("twitch\\.tv/([A-Za-z0-9_]+)").find(item.url)?.groupValues?.get(1)
-        return if (login != null && !login.equals("videos", true)) {
-            "https://www.twitch.tv/$login"
-        } else {
-            item.url
-        }
-    }
+
     private fun process(item: Item) {
         val dir = tmpDir()
 
@@ -320,7 +371,6 @@ object Engine {
             return
         }
 
-        // Live "shuru se": pehle chalta hua VOD dhundhen
         if (item.live && item.fromStart && item.catchup == 0) {
             item.status = Status.DOWNLOADING
             item.message = "Stream ka VOD dhundha ja raha hai..."
@@ -531,14 +581,29 @@ object Engine {
 
     // ---------- Convert aur save ----------
 
+    private fun bitrateName(b: Int): String =
+        when (b) {
+            1 -> "Medium (~2.5 Mbps)"
+            2 -> "Low (~1 Mbps)"
+            else -> "Original"
+        }
+
     private fun convertAndSave(
         item: Item, dir: File, pre: List<String>, base: String, desc: String, note: String?
     ) {
         item.status = Status.CONVERTING
-        item.message = "MP4 ban rahi hai..."
+        item.percent = 0f
+        item.message = if (item.bitrate > 0) {
+            "Encode shuru: ${bitrateName(item.bitrate)}..."
+        } else {
+            "MP4 ban rahi hai..."
+        }
         Store.save()
-        Notif.update(appCtx, "MP4 ban rahi hai...")
-        AppLog.add(item.id, "Convert shuru: $desc | khali jagah=${freeMb()} MB")
+        Notif.update(appCtx, item.message)
+        AppLog.add(
+            item.id,
+            "Convert shuru: $desc | bitrate=${bitrateName(item.bitrate)} | khali jagah=${freeMb()} MB"
+        )
 
         val out = File(dir, base + "_out.mp4")
         try {
@@ -551,7 +616,8 @@ object Engine {
             val finalName = out.name.removePrefix(item.id + "_").removeSuffix("_out.mp4") + ".mp4"
             val where = saveToMovies(out, finalName)
             item.title = finalName.removeSuffix(".mp4")
-            item.message = if (note != null) "$note $where" else where
+            val notes = listOfNotNull(note, item.convNote.ifBlank { null })
+            item.message = if (notes.isNotEmpty()) notes.joinToString(" ") + " " + where else where
             item.percent = 100f
             item.status = Status.DONE
             dir.listFiles { f -> f.name.startsWith(item.id) }?.forEach { it.delete() }
@@ -564,14 +630,33 @@ object Engine {
     }
 
     private fun runFfmpeg(item: Item, pre: List<String>, out: File): Boolean {
+        cancelEnc = false
+        item.convNote = ""
+
+        if (item.bitrate > 0) {
+            if (out.exists()) out.delete()
+            if (ffmpegOnce(item, pre, out, false, item.bitrate)) return true
+            item.convNote = if (cancelEnc) {
+                "Encode chhor diya, original quality mein save hui."
+            } else {
+                "Re-encode fail hua, original quality mein save hui."
+            }
+            AppLog.add(item.id, item.convNote)
+            cancelEnc = false
+            item.percent = 0f
+            item.message = "Original quality mein convert ho raha hai..."
+        }
+
         for (adts in listOf(true, false)) {
             if (out.exists()) out.delete()
-            if (ffmpegOnce(item, pre, out, adts)) return true
+            if (ffmpegOnce(item, pre, out, adts, 0)) return true
         }
         return false
     }
 
-    private fun ffmpegOnce(item: Item, pre: List<String>, out: File, adts: Boolean): Boolean {
+    private fun ffmpegOnce(
+        item: Item, pre: List<String>, out: File, adts: Boolean, bitrate: Int
+    ): Boolean {
         val bin = File(appCtx.applicationInfo.nativeLibraryDir, "libffmpeg.so")
         if (!bin.exists()) {
             item.message = "ffmpeg file nahi mili: ${bin.absolutePath}"
@@ -591,24 +676,69 @@ object Engine {
             cmd += listOf("-map", "$i:v?", "-map", "$i:a?")
         }
         if (nIn > 1) cmd += "-shortest"
-        cmd += listOf("-dn", "-c", "copy")
-        if (adts) cmd += listOf("-bsf:a", "aac_adtstoasc")
+        cmd += "-dn"
+        if (bitrate == 0) {
+            cmd += listOf("-c", "copy")
+            if (adts) cmd += listOf("-bsf:a", "aac_adtstoasc")
+        } else {
+            val vb = if (bitrate == 1) "2500k" else "1000k"
+            val buf = if (bitrate == 1) "5000k" else "2000k"
+            val ab = if (bitrate == 1) "128k" else "96k"
+            cmd += listOf(
+                "-c:v", "libx264", "-preset", "veryfast",
+                "-b:v", vb, "-maxrate", vb, "-bufsize", buf,
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", ab
+            )
+        }
         cmd += listOf("-movflags", "+faststart", out.absolutePath)
 
         val pb = ProcessBuilder(cmd).redirectErrorStream(true)
         pb.environment()["LD_LIBRARY_PATH"] = ld
         val p = pb.start()
         ffProcess = p
+
         val tail = StringBuilder()
+        var durSec = 0.0
+        var lastPct = -1
+        val reDur = Regex("Duration: (\\d+):(\\d+):(\\d+)")
+        val reTime = Regex("time=(\\d+):(\\d+):(\\d+)")
+        val reSpeed = Regex("speed=\\s*([0-9.]+)x")
+
         p.inputStream.bufferedReader().forEachLine { line ->
             tail.append(line).append('\n')
             if (tail.length > 2500) tail.delete(0, tail.length - 2500)
+
+            if (durSec == 0.0) {
+                val d = reDur.find(line)
+                if (d != null) {
+                    durSec = d.groupValues[1].toDouble() * 3600 +
+                        d.groupValues[2].toDouble() * 60 +
+                        d.groupValues[3].toDouble()
+                }
+            }
+            if (bitrate > 0 && durSec > 0.0) {
+                val mt = reTime.find(line)
+                if (mt != null) {
+                    val t = mt.groupValues[1].toDouble() * 3600 +
+                        mt.groupValues[2].toDouble() * 60 +
+                        mt.groupValues[3].toDouble()
+                    val pct = (t / durSec * 100.0).coerceIn(0.0, 100.0)
+                    val sp = reSpeed.find(line)?.groupValues?.get(1) ?: "?"
+                    item.percent = pct.toFloat()
+                    item.message = "Encode: ${pct.toInt()}% (speed ${sp}x)"
+                    if (pct.toInt() != lastPct) {
+                        lastPct = pct.toInt()
+                        Notif.update(appCtx, "Encode: $lastPct% (speed ${sp}x)")
+                    }
+                }
+            }
         }
         val code = p.waitFor()
         ffProcess = null
         AppLog.add(
             item.id,
-            "ffmpeg adts=$adts exit=$code\nCMD: " + cmd.joinToString(" ") +
+            "ffmpeg bitrate=$bitrate adts=$adts exit=$code\nCMD: " + cmd.joinToString(" ") +
                 "\nOUT: " + tail.toString()
         )
         if (code != 0) item.message = "ffmpeg error ($code): " + tail.toString().takeLast(900)
@@ -616,11 +746,12 @@ object Engine {
     }
 
     private fun saveToMovies(file: File, name: String): String {
+        val folder = Prefs.safeFolder()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, name)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/VodGrab")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/" + folder)
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             val resolver = appCtx.contentResolver
@@ -630,7 +761,7 @@ object Engine {
             values.clear()
             values.put(MediaStore.Video.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-            return "Save ho gayi: Movies/VodGrab/$name"
+            return "Save ho gayi: Movies/$folder/$name"
         } else {
             val dest = File(appCtx.getExternalFilesDir(null) ?: appCtx.filesDir, name)
             file.copyTo(dest, overwrite = true)
@@ -645,6 +776,7 @@ object Engine {
             val r = YoutubeDL.getInstance()
                 .updateYoutubeDL(appCtx, YoutubeDL.UpdateChannel.NIGHTLY)
             val v = YoutubeDL.getInstance().version(appCtx)
+            ytVersion = v.toString()
             appCtx.getSharedPreferences("vg", Context.MODE_PRIVATE)
                 .edit().putLong("lastUpdate", System.currentTimeMillis()).apply()
             when (r) {
