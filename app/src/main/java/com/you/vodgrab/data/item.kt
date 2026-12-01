@@ -26,7 +26,8 @@ class Item(
     message: String = "",
     fromStart: Boolean = false,
     vodId: String = "",
-    catchup: Int = 0
+    catchup: Int = 0,
+    val bitrate: Int = 0
 ) {
     var seg by mutableStateOf(seg)
     var title by mutableStateOf(title)
@@ -35,11 +36,11 @@ class Item(
     var message by mutableStateOf(message)
     var sizeMb by mutableStateOf(0)
 
-    // Live "shuru se" ke liye: catchup 0 = abhi shuru nahi, 1 = VOD utar raha hai, 2 = VOD mukammal
     var fromStart by mutableStateOf(fromStart)
     var vodId: String = vodId
     var catchup by mutableStateOf(catchup)
     var startNote by mutableStateOf("")
+    var convNote by mutableStateOf("")
 
     @Volatile
     var stopOnStart = false
@@ -71,7 +72,8 @@ object Store {
                         message = o.optString("message", ""),
                         fromStart = o.optBoolean("fromStart", false),
                         vodId = o.optString("vodId", ""),
-                        catchup = o.optInt("catchup", 0)
+                        catchup = o.optInt("catchup", 0),
+                        bitrate = o.optInt("bitrate", 0)
                     )
                 )
             }
@@ -99,6 +101,7 @@ object Store {
                 o.put("fromStart", it.fromStart)
                 o.put("vodId", it.vodId)
                 o.put("catchup", it.catchup)
+                o.put("bitrate", it.bitrate)
                 arr.put(o)
             }
             f.writeText(arr.toString())
