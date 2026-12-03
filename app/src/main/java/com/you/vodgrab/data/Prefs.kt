@@ -12,6 +12,7 @@ object Prefs {
     var limitText by mutableStateOf("")
     var folder by mutableStateOf("VodGrab")
     var autoUpdate by mutableStateOf(true)
+    var partMin by mutableStateOf(0)
 
     private var sp: SharedPreferences? = null
 
@@ -23,6 +24,7 @@ object Prefs {
         limitText = s.getString("p_limit", "") ?: ""
         folder = s.getString("p_folder", "VodGrab") ?: "VodGrab"
         autoUpdate = s.getBoolean("p_auto", true)
+        partMin = s.getInt("p_partmin", 0)
     }
 
     fun save() {
@@ -32,6 +34,7 @@ object Prefs {
             ?.putString("p_limit", limitText)
             ?.putString("p_folder", folder)
             ?.putBoolean("p_auto", autoUpdate)
+            ?.putInt("p_partmin", partMin)
             ?.apply()
     }
 
