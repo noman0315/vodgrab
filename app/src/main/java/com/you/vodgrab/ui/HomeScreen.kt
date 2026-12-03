@@ -40,6 +40,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.you.vodgrab.data.AppLog
 import com.you.vodgrab.data.Item
+import com.you.vodgrab.data.PStatus
+import com.you.vodgrab.data.Part
+import com.you.vodgrab.data.PartStore
 import com.you.vodgrab.data.Prefs
 import com.you.vodgrab.data.Status
 import com.you.vodgrab.data.Store
@@ -109,6 +112,11 @@ private fun AddTab(url: String, onUrl: (String) -> Unit, onAdded: () -> Unit) {
     var live by remember { mutableStateOf(false) }
     var fromStart by remember { mutableStateOf(true) }
     var limitText by remember { mutableStateOf(Prefs.limitText) }
+    var partMin by remember { mutableStateOf(if (Prefs.partMin in listOf(0, 10, 20, 30)) Prefs.partMin else 0) }
+    var partCustom by remember {
+        mutableStateOf(if (Prefs.partMin in listOf(0, 10, 20, 30)) "" else Prefs.partMin.toString())
+    }
+    val effPart = partCustom.toIntOrNull()?.coerceIn(1, 240) ?: partMin
 
     Column(
         modifier = Modifier
@@ -160,6 +168,29 @@ private fun AddTab(url: String, onUrl: (String) -> Unit, onAdded: () -> Unit) {
             )
         }
 
+        Text("Parts (har N minute ka alag hissa)", color = TextLight)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Choice("Poori", partMin == 0 && partCustom.isBlank()) { partMin = 0; partCustom = "" }
+            Choice("10 min", partMin == 10 && partCustom.isBlank()) { partMin = 10; partCustom = "" }
+            Choice("20 min", partMin == 20 && partCustom.isBlank()) { partMin = 20; partCustom = "" }
+            Choice("30 min", partMin == 30 && partCustom.isBlank()) { partMin = 30; partCustom = "" }
+        }
+        OutlinedTextField(
+            value = partCustom,
+            onValueChange = { partCustom = it.filter { c -> c.isDigit() }.take(3) },
+            label = { Text("Ya apne minute likhen (1-240)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (effPart > 0) {
+            Text(
+                "Har $effPart minute par ek alag part kat kar Downloads tab ke Parts section mein process hoga. Download ruke ga nahi.",
+                color = TextLight,
+                fontSize = 12.sp
+            )
+        }
+
         OutlinedTextField(
             value = limitText,
             onValueChange = { limitText = it },
@@ -173,7 +204,7 @@ private fun AddTab(url: String, onUrl: (String) -> Unit, onAdded: () -> Unit) {
             onClick = {
                 val gb = limitText.replace(',', '.').toDoubleOrNull()
                 val limitMb = if (gb != null && gb > 0) (gb * 1024).toInt() else 0
-                Engine.add(url.trim(), height, live, limitMb, live && fromStart, bitrate)
+                Engine.add(url.trim(), height, live, limitMb, live && fromStart, bitrate, effPart)
                 onAdded()
             },
             enabled = url.isNotBlank(),
@@ -194,11 +225,21 @@ private fun DownloadsTab() {
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        SectionTitle("Downloads")
         if (Store.items.isEmpty()) {
             Text("Abhi koi download nahi.", color = TextLight, fontSize = 14.sp)
         }
         for (item in Store.items.toList()) {
             ItemCard(item)
+        }
+
+        val parts = PartStore.parts.toList().reversed()
+        if (parts.isNotEmpty()) {
+            val pending = parts.count { it.status == PStatus.QUEUED || it.status == PStatus.PROCESSING }
+            SectionTitle("Parts (local process) - baqi: $pending")
+            for (p in parts) {
+                PartCard(p)
+            }
         }
     }
 }
@@ -227,7 +268,8 @@ private fun ItemCard(item: Item) {
                 Status.PAUSED -> "Pause: ${item.sizeMb} MB"
                 Status.LIMIT_REACHED -> "Size limit poori, save ho raha hai"
                 Status.CONVERTING ->
-                    if (item.bitrate > 0 && item.percent > 0f)
+                    if (item.partMin > 0) "Aakhri hissa kat raha hai"
+                    else if (item.bitrate > 0 && item.percent > 0f)
                         "Encode ho raha hai: ${item.percent.toInt()}%"
                     else "MP4 mein convert ho raha hai"
                 Status.DONE -> "Mukammal"
@@ -242,6 +284,10 @@ private fun ItemCard(item: Item) {
 
             val info = buildString {
                 append("Bitrate: ").append(bitrateLabel(item.bitrate))
+                if (item.partMin > 0) {
+                    append(" | Parts: ").append(item.partMin).append(" min (bane: ")
+                        .append(item.partNo).append(")")
+                }
                 if (item.limitMb > 0) {
                     append(" | Limit: ").append("%.1f".format(item.limitMb / 1024.0)).append(" GB")
                 }
@@ -260,7 +306,7 @@ private fun ItemCard(item: Item) {
                         )
                     }
                 Status.CONVERTING ->
-                    if (item.bitrate > 0 && item.percent > 0f) {
+                    if (item.partMin == 0 && item.bitrate > 0 && item.percent > 0f) {
                         LinearProgressIndicator(
                             progress = { item.percent / 100f },
                             modifier = Modifier.fillMaxWidth(),
@@ -308,11 +354,78 @@ private fun ItemCard(item: Item) {
                         Btn("Hata do", false) { Engine.remove(item) }
                     }
                     Status.CONVERTING -> {
-                        if (item.bitrate > 0) {
+                        if (item.partMin == 0 && item.bitrate > 0) {
                             Btn("Original save karo", false) { Engine.cancelEncode(item) }
                         }
                     }
                     Status.LIMIT_REACHED -> {}
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartCard(p: Part) {
+    val clip = LocalClipboardManager.current
+    Surface(
+        color = Card,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(p.name, color = TextLight, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2)
+
+            val label = when (p.status) {
+                PStatus.QUEUED -> "Qatar mein"
+                PStatus.PROCESSING ->
+                    if (p.percent > 0f) "Process ho raha hai: ${p.percent.toInt()}%"
+                    else "Process ho raha hai"
+                PStatus.DONE -> "Mukammal"
+                PStatus.FAILED -> "Fail ho gaya"
+            }
+            Text(label + " | " + bitrateLabel(p.bitrate), color = Accent, fontSize = 13.sp)
+
+            if (p.status == PStatus.PROCESSING) {
+                if (p.percent > 0f) {
+                    LinearProgressIndicator(
+                        progress = { p.percent / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Accent
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Accent)
+                }
+            }
+
+            if (p.message.isNotBlank()) {
+                val isErr = p.status == PStatus.FAILED
+                SelectionContainer {
+                    Text(
+                        p.message,
+                        color = TextLight,
+                        fontSize = 12.sp,
+                        fontFamily = if (isErr) FontFamily.Monospace else FontFamily.Default,
+                        maxLines = if (isErr) Int.MAX_VALUE else 3
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (p.status) {
+                    PStatus.PROCESSING -> {
+                        if (p.bitrate > 0) {
+                            Btn("Original save karo", false) { Engine.cancelPartEncode(p) }
+                        }
+                    }
+                    PStatus.FAILED -> {
+                        Btn("Dobara koshish", true) { Engine.retryPart(p) }
+                        Btn("Copy error", false) { clip.setText(AnnotatedString(p.message)) }
+                        Btn("Hata do", false) { Engine.removePart(p) }
+                    }
+                    PStatus.QUEUED, PStatus.DONE -> {
+                        Btn("Hata do", false) { Engine.removePart(p) }
+                    }
                 }
             }
         }
@@ -352,6 +465,13 @@ private fun SettingsTab() {
             Choice("Original", Prefs.bitrate == 0) { Prefs.bitrate = 0; Prefs.save() }
             Choice("Medium 2.5M", Prefs.bitrate == 1) { Prefs.bitrate = 1; Prefs.save() }
             Choice("Low 1M", Prefs.bitrate == 2) { Prefs.bitrate = 2; Prefs.save() }
+        }
+        Text("Parts", color = TextLight)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Choice("Poori", Prefs.partMin == 0) { Prefs.partMin = 0; Prefs.save() }
+            Choice("10 min", Prefs.partMin == 10) { Prefs.partMin = 10; Prefs.save() }
+            Choice("20 min", Prefs.partMin == 20) { Prefs.partMin = 20; Prefs.save() }
+            Choice("30 min", Prefs.partMin == 30) { Prefs.partMin = 30; Prefs.save() }
         }
         OutlinedTextField(
             value = Prefs.limitText,
