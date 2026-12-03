@@ -288,7 +288,7 @@ object Engine {
             req.addOption("--playlist-items", "1")
             req.addOption("--skip-download")
             req.addOption("--no-warnings")
-            req.addOption("--print", "VG|%(id)s|%(live_status)s")
+            req.addOption("--print", "VG|%(id)s|%(live_status)s|%(duration)s|%(timestamp)s")
             val r = YoutubeDL.getInstance().execute(req, item.id + "_find") { _, _, _ -> }
             val line = r.out.lines().firstOrNull { it.startsWith("VG|") }
             AppLog.add(
@@ -328,13 +328,15 @@ object Engine {
         }
     }
 
-    private fun runYtDlp(item: Item, dir: File, url: String, prefix: String) {
+    private fun runYtDlp(item: Item, dir: File, url: String, prefix: String, fromStart: Boolean) {
         val req = YoutubeDLRequest(url)
         req.addOption("-f", formatFor(url, item.height, item.live))
         req.addOption("--hls-use-mpegts")
         req.addOption("--restrict-filenames")
         req.addOption("--no-playlist")
         req.addOption("--continue")
+        if (fromStart) req.addOption("--live-from-start")
+        AppLog.add(item.id, "yt-dlp: $url | live-from-start=$fromStart")
         req.addOption("-o", dir.absolutePath + "/" + prefix + "%(title).60B.%(ext)s")
 
         YoutubeDL.getInstance().execute(req, item.id) { progress, _, line ->
@@ -343,9 +345,11 @@ object Engine {
         }
     }
 
-    private fun download(item: Item, dir: File, url: String, prefix: String) {
+    private fun download(
+        item: Item, dir: File, url: String, prefix: String, fromStart: Boolean = false
+    ) {
         try {
-            runYtDlp(item, dir, url, prefix)
+            runYtDlp(item, dir, url, prefix, fromStart)
         } catch (e: Exception) {
             val m = e.message ?: ""
             val oldYtDlp = request == null &&
@@ -355,13 +359,13 @@ object Engine {
                 updating = true
                 updateMsg = doUpdate()
                 updating = false
-                runYtDlp(item, dir, url, prefix)
+                runYtDlp(item, dir, url, prefix, fromStart)
             } else {
                 throw e
             }
         }
     }
-
+    
     private fun process(item: Item) {
         val dir = tmpDir()
 
@@ -402,7 +406,7 @@ object Engine {
         try {
             if (catching) {
                 AppLog.add(item.id, "Shuru se download: VOD ${item.vodId}")
-                download(item, dir, "https://www.twitch.tv/videos/" + item.vodId, item.id + "_s1_")
+                download(item, dir, "https://www.twitch.tv/videos/" + item.vodId, item.id + "_s1_", true)
 
                 if (request == null) {
                     item.catchup = 2
