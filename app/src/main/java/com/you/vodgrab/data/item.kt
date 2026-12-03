@@ -27,7 +27,9 @@ class Item(
     fromStart: Boolean = false,
     vodId: String = "",
     catchup: Int = 0,
-    val bitrate: Int = 0
+    val bitrate: Int = 0,
+    val partMin: Int = 0,
+    partNo: Int = 0
 ) {
     var seg by mutableStateOf(seg)
     var title by mutableStateOf(title)
@@ -41,6 +43,12 @@ class Item(
     var catchup by mutableStateOf(catchup)
     var startNote by mutableStateOf("")
     var convNote by mutableStateOf("")
+
+    // Parts: ab tak kitne parts kate (har part ka number), aur is file mein kitne kate
+    var partNo by mutableStateOf(partNo)
+
+    @Volatile
+    var segCut = 0
 
     @Volatile
     var stopOnStart = false
@@ -73,7 +81,9 @@ object Store {
                         fromStart = o.optBoolean("fromStart", false),
                         vodId = o.optString("vodId", ""),
                         catchup = o.optInt("catchup", 0),
-                        bitrate = o.optInt("bitrate", 0)
+                        bitrate = o.optInt("bitrate", 0),
+                        partMin = o.optInt("partMin", 0),
+                        partNo = o.optInt("partNo", 0)
                     )
                 )
             }
@@ -102,6 +112,8 @@ object Store {
                 o.put("vodId", it.vodId)
                 o.put("catchup", it.catchup)
                 o.put("bitrate", it.bitrate)
+                o.put("partMin", it.partMin)
+                o.put("partNo", it.partNo)
                 arr.put(o)
             }
             f.writeText(arr.toString())
