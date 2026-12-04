@@ -75,7 +75,7 @@ fun HomeScreen() {
     var tab by remember { mutableStateOf(0) }
     var url by remember { mutableStateOf("") }
 
-    InterstitialAdHost()
+    AdOverlay()
 
     Column(
         modifier = Modifier
@@ -270,11 +270,7 @@ private fun AddTab(url: String, onUrl: (String) -> Unit, onAdded: () -> Unit) {
 
         Button(
             onClick = {
-                AdManager.onUserAction(
-                    context = ctx,
-                    triggerDirectLink = true,
-                    triggerInterstitial = true
-                ) {
+                    AdManager.onDownloadStarted() {
                     val ok = Engine.add(
                         url.trim(), height, bitrate, mode, partSize,
                         info.site == Site.TWITCH && info.kind == Kind.LIVE && fromStart
@@ -311,7 +307,7 @@ private fun DownloadsTab() {
             ItemCard(item)
         }
 
-        NativeAdSlot()
+        BannerAd()
 
         val parts = PartStore.parts.toList().reversed()
         if (parts.isNotEmpty()) {
