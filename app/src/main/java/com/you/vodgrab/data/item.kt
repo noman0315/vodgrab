@@ -10,26 +10,27 @@ import org.json.JSONObject
 import java.io.File
 
 enum class Status {
-    QUEUED, DOWNLOADING, PAUSED, LIMIT_REACHED, CONVERTING, DONE, FAILED, STOPPED
+    QUEUED, DOWNLOADING, PAUSED, CONVERTING, DONE, FAILED, STOPPED
 }
 
 class Item(
     val id: String,
     val url: String,
     val height: Int,
-    val live: Boolean = false,
-    val limitMb: Int = 0,
+    val live: Boolean,
+    val bitrate: Int,      // 0 = Original, 1 = Medium, 2 = Low
+    val partMode: Int,     // 0 = by size (partSize in MB), 1 = by time (partSize in minutes)
+    val partSize: Int,
+    fromStart: Boolean = false,
     seg: Int = 0,
     title: String = url,
     status: Status = Status.QUEUED,
     percent: Float = 0f,
     message: String = "",
-    fromStart: Boolean = false,
     vodId: String = "",
     catchup: Int = 0,
-    val bitrate: Int = 0,
-    val partMin: Int = 0,
-    partNo: Int = 0
+    partNo: Int = 0,
+    cutSec: Double = 0.0
 ) {
     var seg by mutableStateOf(seg)
     var title by mutableStateOf(title)
@@ -38,17 +39,15 @@ class Item(
     var message by mutableStateOf(message)
     var sizeMb by mutableStateOf(0)
 
+    // Twitch live "from beginning": catchup 0 = not started, 1 = VOD part running, 2 = VOD part done
     var fromStart by mutableStateOf(fromStart)
     var vodId: String = vodId
     var catchup by mutableStateOf(catchup)
     var startNote by mutableStateOf("")
-    var convNote by mutableStateOf("")
 
-    // Parts: ab tak kitne parts kate (har part ka number), aur is file mein kitne kate
+    // Number of parts created so far, and how many seconds of the current file are already cut
     var partNo by mutableStateOf(partNo)
-
-    @Volatile
-    var segCut = 0
+    var cutSec: Double = cutSec
 
     @Volatile
     var stopOnStart = false
@@ -59,7 +58,7 @@ object Store {
     private var file: File? = null
 
     fun load(ctx: Context) {
-        val f = File(ctx.filesDir, "downloads.json")
+        val f = File(ctx.filesDir, "downloads2.json")
         file = f
         if (!f.exists()) return
         try {
@@ -71,19 +70,20 @@ object Store {
                         id = o.getString("id"),
                         url = o.getString("url"),
                         height = o.getInt("height"),
-                        live = o.optBoolean("live", false),
-                        limitMb = o.optInt("limitMb", 0),
+                        live = o.getBoolean("live"),
+                        bitrate = o.optInt("bitrate", 0),
+                        partMode = o.optInt("partMode", 1),
+                        partSize = o.optInt("partSize", 10),
+                        fromStart = o.optBoolean("fromStart", false),
                         seg = o.optInt("seg", 0),
                         title = o.optString("title", o.getString("url")),
                         status = Status.valueOf(o.getString("status")),
                         percent = o.optDouble("percent", 0.0).toFloat(),
                         message = o.optString("message", ""),
-                        fromStart = o.optBoolean("fromStart", false),
                         vodId = o.optString("vodId", ""),
                         catchup = o.optInt("catchup", 0),
-                        bitrate = o.optInt("bitrate", 0),
-                        partMin = o.optInt("partMin", 0),
-                        partNo = o.optInt("partNo", 0)
+                        partNo = o.optInt("partNo", 0),
+                        cutSec = o.optDouble("cutSec", 0.0)
                     )
                 )
             }
@@ -102,18 +102,19 @@ object Store {
                 o.put("url", it.url)
                 o.put("height", it.height)
                 o.put("live", it.live)
-                o.put("limitMb", it.limitMb)
+                o.put("bitrate", it.bitrate)
+                o.put("partMode", it.partMode)
+                o.put("partSize", it.partSize)
+                o.put("fromStart", it.fromStart)
                 o.put("seg", it.seg)
                 o.put("title", it.title)
                 o.put("status", it.status.name)
                 o.put("percent", it.percent.toDouble())
                 o.put("message", it.message)
-                o.put("fromStart", it.fromStart)
                 o.put("vodId", it.vodId)
                 o.put("catchup", it.catchup)
-                o.put("bitrate", it.bitrate)
-                o.put("partMin", it.partMin)
                 o.put("partNo", it.partNo)
+                o.put("cutSec", it.cutSec)
                 arr.put(o)
             }
             f.writeText(arr.toString())
