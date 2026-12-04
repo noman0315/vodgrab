@@ -4,9 +4,9 @@ object AdConfig {
     // Turn this on only after you paste your codes below
     const val ENABLED = true
 
-    // BANNER: paste the full HTML/JS tag from your ad network (320x50 or 300x250).
+    // BANNER: paste the full HTML/JS tag from your ad network.
     // Do not put a dollar sign in it.
-    const val BANNER_HTML = "<!-- BEGIN AADS AD UNIT 2464249 -->
+    const val BANNER_HTML = """<!-- BEGIN AADS AD UNIT 2464249 -->
 
 <div style="position: absolute; z-index: 99999">
       <input autocomplete="off" type="checkbox" id="aadsstickymx9fumkm" hidden />
@@ -36,8 +36,8 @@ object AdConfig {
     </style>
     </div></div>
 
-<!-- END AADS AD UNIT 2464249 -->"
-    const val BANNER_HEIGHT_DP = 60
+<!-- END AADS AD UNIT 2464249 -->"""
+    const val BANNER_HEIGHT_DP = 100
 
     // INTERSTITIAL: paste a direct link / smart link URL from your network
     const val INTERSTITIAL_URL = ""
