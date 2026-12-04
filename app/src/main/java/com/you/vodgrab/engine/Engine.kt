@@ -16,10 +16,13 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.you.vodgrab.data.AppLog
 import com.you.vodgrab.data.Item
+import com.you.vodgrab.data.Kind
+import com.you.vodgrab.data.Link
 import com.you.vodgrab.data.PStatus
 import com.you.vodgrab.data.Part
 import com.you.vodgrab.data.PartStore
 import com.you.vodgrab.data.Prefs
+import com.you.vodgrab.data.Site
 import com.you.vodgrab.data.Status
 import com.you.vodgrab.data.Store
 import com.you.vodgrab.service.DownloadService
@@ -48,17 +51,16 @@ object Engine {
     private val reSpeed = Regex("speed=\\s*([0-9.]+)x")
 
     private val cutLock = Any()
+    private const val MARGIN = 8L * 1048576L
 
     @Volatile private var active: Item? = null
     @Volatile private var request: String? = null
-    @Volatile private var ffProcess: Process? = null
     @Volatile private var partProc: Process? = null
     @Volatile private var serviceOn = false
-    @Volatile private var cancelEnc = false
     @Volatile private var cancelPartEnc = false
     @Volatile private var workerRunning = false
 
-    // ---------- Shuruaat ----------
+    // ---------- Startup ----------
 
     fun init(app: Application) {
         appCtx = app.applicationContext
@@ -67,22 +69,20 @@ object Engine {
         Store.load(app)
         PartStore.load(app)
         for (it in Store.items.toList()) {
-            if (it.status == Status.DOWNLOADING ||
-                it.status == Status.CONVERTING ||
-                it.status == Status.LIMIT_REACHED
-            ) {
+            if (it.status == Status.DOWNLOADING || it.status == Status.CONVERTING) {
                 it.status = Status.PAUSED
-                it.message = "App band ho gayi thi. Resume ya Stop & Save dabayen."
+                it.message = "The app was closed. Press Resume or Stop & Save."
             }
         }
         Store.save()
         for (p in PartStore.parts.toList()) {
             if (p.status == PStatus.PROCESSING) {
                 p.status = PStatus.QUEUED
-                p.message = "App band ho gayi thi, dobara shuru hoga."
+                p.message = "The app was closed. Processing will restart."
             }
         }
         PartStore.save()
+        autoClean()
         Thread {
             try {
                 YoutubeDL.getInstance().init(app)
@@ -92,7 +92,7 @@ object Engine {
                 val last = prefs.getLong("lastUpdate", 0L)
                 if (Prefs.autoUpdate && System.currentTimeMillis() - last > 12 * 3600 * 1000L) {
                     updating = true
-                    updateMsg = "yt-dlp update ho raha hai..."
+                    updateMsg = "Updating yt-dlp..."
                     updateMsg = doUpdate()
                     updating = false
                 }
@@ -111,30 +111,34 @@ object Engine {
         }.start()
     }
 
-    // ---------- Buttons ke kaam ----------
+    // ---------- Button actions ----------
 
     fun add(
-        url: String, height: Int, live: Boolean, limitMb: Int,
-        fromStart: Boolean, bitrate: Int, partMin: Int
-    ) {
+        url: String, height: Int, bitrate: Int,
+        partMode: Int, partSize: Int, fromStart: Boolean
+    ): Boolean {
+        val info = Link.parse(url)
+        if (info.kind == Kind.UNKNOWN || partSize <= 0) return false
+        val live = info.kind == Kind.LIVE
         val item = Item(
             id = "vg_" + System.currentTimeMillis(),
-            url = url,
+            url = url.trim(),
             height = height,
             live = live,
-            limitMb = limitMb,
-            fromStart = fromStart,
             bitrate = bitrate,
-            partMin = partMin
+            partMode = partMode,
+            partSize = partSize,
+            fromStart = fromStart && live && info.site == Site.TWITCH
         )
         Store.items.add(0, item)
         AppLog.add(
             item.id,
-            "Naya item: $url | live=$live | fromStart=$fromStart | ${height}p | " +
-                "bitrate=$bitrate | parts=${partMin}min | limit=${limitMb}MB"
+            "New item: ${item.url} | ${info.site} ${info.kind} | ${height}p | bitrate=$bitrate | " +
+                "partMode=$partMode partSize=$partSize | fromStart=${item.fromStart}"
         )
         Store.save()
         pump()
+        return true
     }
 
     fun pause(item: Item) {
@@ -166,18 +170,8 @@ object Engine {
         }
     }
 
-    fun cancelEncode(item: Item) {
-        if (item.status == Status.CONVERTING && item.bitrate > 0) {
-            cancelEnc = true
-            ffProcess?.destroy()
-        }
-    }
-
     fun remove(item: Item) {
-        if (item.status == Status.DOWNLOADING ||
-            item.status == Status.CONVERTING ||
-            item.status == Status.LIMIT_REACHED
-        ) return
+        if (item.status == Status.DOWNLOADING || item.status == Status.CONVERTING) return
         scope.launch {
             tmpDir().listFiles { f -> f.isFile && f.name.startsWith(item.id) }?.forEach { it.delete() }
         }
@@ -185,7 +179,7 @@ object Engine {
         Store.save()
     }
 
-    // ---------- Parts ke buttons ----------
+    // ---------- Part buttons ----------
 
     fun cancelPartEncode(p: Part) {
         if (p.status == PStatus.PROCESSING && p.bitrate > 0) {
@@ -219,33 +213,51 @@ object Engine {
         }
     }
 
-    // ---------- Storage ----------
+    // ---------- Storage and automatic cleanup ----------
 
     fun storageInfo(): String {
         var tmp = 0L
         tmpDir().listFiles()?.forEach { if (it.isFile) tmp += it.length() }
         partsDir().listFiles()?.forEach { tmp += it.length() }
-        return "Khali jagah: ${freeMb()} MB | Temp files: ${tmp / 1048576L} MB"
+        return "Free space: ${freeMb()} MB | Temp files: ${tmp / 1048576L} MB"
+    }
+
+    // Deletes temp files that are no longer needed. Returns freed bytes, or -1 if a download is running.
+    @Synchronized
+    fun autoClean(): Long {
+        if (active != null) return -1L
+        var freed = 0L
+
+        val keepItems = Store.items
+            .filter {
+                it.status == Status.QUEUED || it.status == Status.DOWNLOADING ||
+                    it.status == Status.PAUSED || it.status == Status.FAILED
+            }
+            .map { it.id }
+        tmpDir().listFiles()?.forEach { f ->
+            if (f.isFile && keepItems.none { f.name.startsWith(it) }) {
+                freed += f.length()
+                f.delete()
+            }
+        }
+
+        val keepParts = PartStore.parts.filter { it.status != PStatus.DONE }.map { it.id }
+        partsDir().listFiles()?.forEach { f ->
+            if (keepParts.none { f.name.startsWith(it) }) {
+                freed += f.length()
+                f.delete()
+            }
+        }
+        return freed
     }
 
     fun cleanTemp(): String {
-        if (active != null) return "Download chal raha hai, abhi saaf nahi ho sakta."
-        var freed = 0L
-        val ids = Store.items.map { it.id }
-        tmpDir().listFiles()?.forEach { f ->
-            if (f.isFile && ids.none { f.name.startsWith(it) }) {
-                freed += f.length()
-                f.delete()
-            }
+        val freed = autoClean()
+        return if (freed < 0) {
+            "A download is running. Temp files are cleaned automatically when it finishes."
+        } else {
+            "Temp cleaned: ${freed / 1048576L} MB freed"
         }
-        val keep = PartStore.parts.map { it.id }
-        partsDir().listFiles()?.forEach { f ->
-            if (keep.none { f.name.startsWith(it) }) {
-                freed += f.length()
-                f.delete()
-            }
-        }
-        return "Temp saaf: ${freed / 1048576L} MB azaad hue"
     }
 
     // ---------- Service (background) ----------
@@ -288,6 +300,7 @@ object Engine {
                 Store.save()
             } finally {
                 active = null
+                autoClean()
                 pump()
             }
         }
@@ -301,7 +314,7 @@ object Engine {
     private fun freeMb(): Long =
         (appCtx.getExternalFilesDir(null)?.usableSpace ?: 0L) / 1048576L
 
-    // ---------- ffmpeg helper ----------
+    // ---------- ffmpeg helpers ----------
 
     private fun ldPath(): String {
         val pkgs = File(appCtx.noBackupFilesDir, "youtubedl-android/packages")
@@ -319,7 +332,7 @@ object Engine {
         holder: ((Process) -> Unit)? = null
     ): Pair<Int, String> {
         val bin = File(appCtx.applicationInfo.nativeLibraryDir, "libffmpeg.so")
-        if (!bin.exists()) return Pair(-1, "ffmpeg file nahi mili: " + bin.absolutePath)
+        if (!bin.exists()) return Pair(-1, "ffmpeg binary not found: " + bin.absolutePath)
         val cmd = ArrayList<String>()
         cmd.add(bin.absolutePath)
         cmd.addAll(args)
@@ -362,7 +375,7 @@ object Engine {
         return dur
     }
 
-    // ---------- Size watcher ----------
+    // ---------- Progress watcher ----------
 
     private fun dirBytes(dir: File, id: String): Long {
         var total = 0L
@@ -377,18 +390,11 @@ object Engine {
                     val bytes = dirBytes(dir, item.id)
                     item.sizeMb = (bytes / 1048576L).toInt()
                     val text = if (item.live) {
-                        "LIVE record ho rahi hai: ${item.sizeMb} MB"
+                        "LIVE recording: ${item.sizeMb} MB (parts: ${item.partNo})"
                     } else {
-                        "Download: ${item.percent.toInt()}% (${item.sizeMb} MB)"
+                        "Downloading: ${item.percent.toInt()}% (${item.sizeMb} MB, parts: ${item.partNo})"
                     }
                     Notif.update(appCtx, text)
-                    if (item.limitMb > 0 && request == null &&
-                        bytes >= item.limitMb.toLong() * 1048576L
-                    ) {
-                        request = "limit"
-                        AppLog.add(item.id, "Limit hit: $bytes bytes (${item.sizeMb} MB)")
-                        killDownload(item)
-                    }
                     Thread.sleep(2000)
                 }
             } catch (_: InterruptedException) {
@@ -399,12 +405,12 @@ object Engine {
         return t
     }
 
-    // ---------- Parts: kaatna ----------
+    // ---------- Cutting parts ----------
 
     private fun titleOf(src: File): String =
         src.name.replace(idPrefix, "").replace(extTail, "")
 
-    // Wo file jo abhi download ho rahi hai (ya ho chuki)
+    // The file that is being downloaded (or was just downloaded) for this item
     private fun growingSource(item: Item, dir: File): File? {
         val prefix = if (item.live) item.id + "_s" + item.seg + "_" else item.id + "_"
         return dir.listFiles { f ->
@@ -418,28 +424,57 @@ object Engine {
         }?.maxByOrNull { it.length() }
     }
 
-    private fun cutPart(item: Item, src: File, startSec: Long, lenSec: Long): Boolean {
+    private fun remainingBytes(src: File, dur: Double, item: Item): Long {
+        if (dur <= 0.0) return 0L
+        val frac = ((dur - item.cutSec) / dur).coerceIn(0.0, 1.0)
+        return (src.length() * frac).toLong()
+    }
+
+    // Cuts one piece out of src, starting at item.cutSec. Returns the seconds it covers, or null on failure.
+    private fun cutOut(item: Item, src: File, lenSec: Long, maxBytes: Long): Double? {
         val no = item.partNo + 1
         val id = item.id + "_p" + String.format(Locale.US, "%03d", no)
         val out = File(partsDir(), "$id.mkv")
+
         val args = mutableListOf("-y")
-        if (startSec > 0) args += listOf("-ss", startSec.toString())
+        if (item.cutSec > 0.0) args += listOf("-ss", String.format(Locale.US, "%.3f", item.cutSec))
         args += listOf("-i", src.absolutePath)
         if (lenSec > 0) args += listOf("-t", lenSec.toString())
-        args += listOf(
-            "-map", "0:v?", "-map", "0:a?", "-dn",
-            "-c", "copy", "-f", "matroska", out.absolutePath
-        )
+        args += listOf("-map", "0:v?", "-map", "0:a?", "-dn", "-c", "copy")
+        if (maxBytes > 0) args += listOf("-fs", maxBytes.toString())
+        args += listOf("-f", "matroska", out.absolutePath)
+
         val (code, tail) = ffRun(args)
-        AppLog.add(item.id, "Part $no cut: start=${startSec}s len=${lenSec}s exit=$code")
+        AppLog.add(
+            item.id,
+            "Part $no cut: start=${item.cutSec}s len=${lenSec}s maxBytes=$maxBytes exit=$code"
+        )
         if (code != 0 || !out.exists() || out.length() == 0L) {
-            AppLog.add(item.id, "Part $no cut FAIL:\n" + tail.takeLast(700))
+            AppLog.add(item.id, "Part $no cut FAILED:\n" + tail.takeLast(700))
             out.delete()
-            return false
+            return null
         }
-        val name = titleOf(src) + "_Part" + String.format(Locale.US, "%03d", no)
+
+        var adv = lenSec.toDouble()
+        if (lenSec == 0L) {
+            adv = probeDur(out)
+            if (adv <= 0.0 && maxBytes > 0) {
+                val srcDur = probeDur(src)
+                if (srcDur > 0.0 && src.length() > 0) {
+                    adv = maxBytes.toDouble() * srcDur / src.length().toDouble()
+                }
+            }
+            if (adv <= 0.0) {
+                AppLog.add(item.id, "Part $no: could not measure the part length.")
+                out.delete()
+                return null
+            }
+        }
+
+        val title = titleOf(src)
+        val name = title + "_Part" + String.format(Locale.US, "%03d", no)
         item.partNo = no
-        Store.save()
+        item.title = title
         PartStore.parts.add(
             Part(
                 id = id,
@@ -452,36 +487,48 @@ object Engine {
         )
         PartStore.save()
         kickParts()
-        return true
+        return adv
+    }
+
+    // Cuts every full part that is already available. Returns false if a cut failed.
+    private fun cutFull(item: Item, src: File, finalPass: Boolean): Boolean {
+        while (true) {
+            val dur = probeDur(src)
+            if (dur <= 0.0) return !finalPass
+            if (item.partMode == 1) {
+                val n = item.partSize * 60L
+                if (dur < item.cutSec + n + 4.0) return true
+                val adv = cutOut(item, src, n, 0L) ?: return false
+                item.cutSec += adv
+            } else {
+                val s = item.partSize * 1048576L
+                if (remainingBytes(src, dur, item) < s + MARGIN) return true
+                val adv = cutOut(item, src, 0L, s) ?: return false
+                if (adv < 1.0) return false
+                item.cutSec += adv
+            }
+            Store.save()
+        }
     }
 
     private fun cutReadyLocked(item: Item, dir: File) {
-        val n = item.partMin * 60L
         val src = growingSource(item, dir) ?: return
-        val dur = probeDur(src)
-        if (dur <= 0.0) return
-        while (dur >= (item.segCut + 1) * n + 4.0) {
-            if (!cutPart(item, src, item.segCut * n, n)) return
-            item.segCut += 1
-        }
+        cutFull(item, src, false)
     }
 
+    // Cuts all remaining parts, including the last short one. Returns false on failure.
     private fun flushLocked(item: Item, dir: File): Boolean {
-        val n = item.partMin * 60L
         val src = growingSource(item, dir) ?: return true
         val dur = probeDur(src)
         if (dur <= 0.0) {
-            AppLog.add(item.id, "Flush: duration nahi mili (${src.name})")
+            AppLog.add(item.id, "Flush: could not read the duration of ${src.name}")
             return false
         }
-        while (dur >= (item.segCut + 1) * n + 4.0) {
-            if (!cutPart(item, src, item.segCut * n, n)) return false
-            item.segCut += 1
-        }
-        val rem = dur - item.segCut * n
-        if (rem >= 3.0) {
-            if (!cutPart(item, src, item.segCut * n, 0L)) return false
-            item.segCut += 1
+        if (!cutFull(item, src, true)) return false
+        if (dur - item.cutSec >= 3.0) {
+            cutOut(item, src, 0L, 0L) ?: return false
+            item.cutSec = dur
+            Store.save()
         }
         return true
     }
@@ -489,8 +536,7 @@ object Engine {
     private fun flushTail(item: Item, dir: File): Boolean =
         synchronized(cutLock) { flushLocked(item, dir) }
 
-    private fun startCutter(item: Item, dir: File): Thread? {
-        if (item.partMin <= 0) return null
+    private fun startCutter(item: Item, dir: File): Thread {
         val t = Thread {
             try {
                 Thread.sleep(10000)
@@ -512,7 +558,7 @@ object Engine {
         return t
     }
 
-    // ---------- Parts: process (alag worker) ----------
+    // ---------- Parts: local processing (separate worker) ----------
 
     @Synchronized
     private fun kickParts() {
@@ -530,6 +576,7 @@ object Engine {
                 AppLog.add("parts", "Worker ERROR: " + (e.message ?: e.toString()))
             }
             workerRunning = false
+            autoClean()
             kickParts()
         }
     }
@@ -544,13 +591,13 @@ object Engine {
     private fun processPart(p: Part) {
         p.status = PStatus.PROCESSING
         p.percent = 0f
-        p.message = "Shuru ho raha hai..."
+        p.message = "Starting..."
         PartStore.save()
 
         val src = File(p.file)
         if (!src.exists()) {
             p.status = PStatus.FAILED
-            p.message = "Cut ki hui file nahi mili: " + p.file
+            p.message = "The cut file is missing: " + p.file
             PartStore.save()
             return
         }
@@ -563,13 +610,13 @@ object Engine {
                 ok = partFfmpeg(p, src, out, p.bitrate, false)
                 if (!ok) {
                     note = if (cancelPartEnc) {
-                        "Encode chhor diya, original quality mein save hui. "
+                        "Encoding cancelled, saved in original quality. "
                     } else {
-                        "Encode fail hua, original quality mein save hui. "
+                        "Encoding failed, saved in original quality. "
                     }
                     cancelPartEnc = false
                     p.percent = 0f
-                    p.message = "Original quality mein ban raha hai..."
+                    p.message = "Saving in original quality..."
                 }
             }
             if (!ok) {
@@ -580,6 +627,7 @@ object Engine {
                 }
             }
             if (!ok) {
+                out.delete()
                 p.status = PStatus.FAILED
                 PartStore.save()
                 return
@@ -588,10 +636,12 @@ object Engine {
             p.message = note + where
             p.percent = 100f
             p.status = PStatus.DONE
+            // Temp files are deleted automatically
             src.delete()
             out.delete()
-            AppLog.add(p.itemId, "Part ${p.no} save: ${p.name}")
+            AppLog.add(p.itemId, "Part ${p.no} saved: ${p.name}")
         } catch (e: Exception) {
+            out.delete()
             p.status = PStatus.FAILED
             p.message = (e.message ?: e.toString()).takeLast(900)
             AppLog.add(p.itemId, "Part ${p.no} ERROR: " + (e.message ?: e.toString()))
@@ -643,7 +693,7 @@ object Engine {
                         val pct = (t / durSec * 100.0).coerceIn(0.0, 100.0)
                         val sp = reSpeed.find(line)?.groupValues?.get(1) ?: "?"
                         p.percent = pct.toFloat()
-                        p.message = "Process: ${pct.toInt()}% (speed ${sp}x)"
+                        p.message = "Processing: ${pct.toInt()}% (speed ${sp}x)"
                         if (pct.toInt() != lastPct) {
                             lastPct = pct.toInt()
                             Notif.update(appCtx, "Part ${p.no}: $lastPct% (speed ${sp}x)")
@@ -662,12 +712,12 @@ object Engine {
         return code == 0 && out.exists() && out.length() > 0
     }
 
-    // ---------- Twitch: chalta hua VOD dhundhna ----------
+    // ---------- Twitch: find the VOD of a running stream ----------
 
     private fun findLiveVod(item: Item): String? {
         val login = Regex("twitch\\.tv/([A-Za-z0-9_]+)").find(item.url)?.groupValues?.get(1)
         if (login == null || login.equals("videos", true)) {
-            AppLog.add(item.id, "VOD talash: Twitch channel ka link nahi hai.")
+            AppLog.add(item.id, "VOD lookup: not a Twitch channel link.")
             return null
         }
         val chan = "https://www.twitch.tv/$login/videos?filter=archives&sort=time"
@@ -681,7 +731,7 @@ object Engine {
             val line = r.out.lines().firstOrNull { it.startsWith("VG|") }
             AppLog.add(
                 item.id,
-                "VOD talash ($chan)\nNateeja: " + (line ?: "(kuch nahi)\n" + r.out.takeLast(500))
+                "VOD lookup ($chan)\nResult: " + (line ?: "(nothing)\n" + r.out.takeLast(500))
             )
             if (line == null) return null
             val parts = line.split("|")
@@ -691,7 +741,7 @@ object Engine {
                 null
             }
         } catch (e: Exception) {
-            AppLog.add(item.id, "VOD talash ERROR: " + (e.message ?: e.toString()).takeLast(800))
+            AppLog.add(item.id, "VOD lookup ERROR: " + (e.message ?: e.toString()).takeLast(800))
             null
         }
     }
@@ -707,18 +757,10 @@ object Engine {
 
     // ---------- Download ----------
 
-    private fun formatFor(url: String, h: Int, live: Boolean): String {
-        val u = url.lowercase()
-        return if (live || u.contains("twitch.tv") || u.contains("kick.com")) {
-            "b[height<=$h]/b/bv*[height<=$h]+ba"
-        } else {
-            "bv*[height<=$h]+ba/b[height<=$h]/b"
-        }
-    }
-
     private fun runYtDlp(item: Item, dir: File, url: String, prefix: String, fromStart: Boolean) {
+        val h = item.height
         val req = YoutubeDLRequest(url)
-        req.addOption("-f", formatFor(url, item.height, item.live))
+        req.addOption("-f", "b[height<=$h]/b/bv*[height<=$h]+ba")
         req.addOption("--hls-use-mpegts")
         req.addOption("--restrict-filenames")
         req.addOption("--no-playlist")
@@ -733,97 +775,84 @@ object Engine {
         }
     }
 
-    private fun download(
-        item: Item, dir: File, url: String, prefix: String, fromStart: Boolean = false
-    ) {
-        try {
-            runYtDlp(item, dir, url, prefix, fromStart)
-        } catch (e: Exception) {
-            val m = e.message ?: ""
-            val oldYtDlp = request == null &&
-                (m.contains("Precondition", true) || m.contains("HTTP Error 400", true))
-            if (oldYtDlp) {
-                item.message = "yt-dlp purana lag raha hai. Update karke dobara koshish ho rahi hai..."
-                updating = true
-                updateMsg = doUpdate()
-                updating = false
-                runYtDlp(item, dir, url, prefix, fromStart)
-            } else {
-                throw e
-            }
-        }
-    }
-
     private fun process(item: Item) {
         val dir = tmpDir()
 
         if (item.stopOnStart) {
             item.stopOnStart = false
-            finishStop(item, dir, null)
+            finishParts(item, dir)
             return
         }
 
+        // Twitch live "from beginning": find the running VOD first
         if (item.live && item.fromStart && item.catchup == 0) {
             item.status = Status.DOWNLOADING
-            item.message = "Stream ka VOD dhundha ja raha hai..."
+            item.message = "Looking for the VOD of this stream..."
             Store.save()
             val vid = findLiveVod(item)
             if (vid != null) {
                 item.vodId = vid
                 item.catchup = 1
                 item.seg = 1
+                item.cutSec = 0.0
             } else {
                 item.fromStart = false
-                item.startNote = "Chalta hua VOD nahi mila (streamer ne past broadcasts band kiye ho sakte hain, ya Twitch link nahi). Isliye abhi se record ho rahi hai."
+                item.startNote = "No running VOD was found (the streamer may have disabled past broadcasts). Recording from now instead."
                 AppLog.add(item.id, item.startNote)
             }
             Store.save()
         }
 
         val catching = item.live && item.fromStart && item.catchup == 1
-        if (item.live && !catching) item.seg = item.seg + 1
-        item.segCut = if (!item.live || catching) item.partNo else 0
+
+        // Live: leftovers of the previous segment (after a pause or app restart) become parts first
+        if (item.live && !catching && item.seg > 0) {
+            if (flushTail(item, dir)) {
+                dir.listFiles { f -> f.isFile && f.name.startsWith(item.id + "_s" + item.seg + "_") }
+                    ?.forEach { it.delete() }
+            }
+        }
+        if (item.live && !catching) {
+            item.seg = item.seg + 1
+            item.cutSec = 0.0
+        }
+
         item.status = Status.DOWNLOADING
         item.message = ""
         Store.save()
 
         AppLog.add(
             item.id,
-            "Download shuru: seg=${item.seg} catchup=${item.catchup} partNo=${item.partNo} | " +
-                "khali jagah=${freeMb()} MB"
+            "Download started: seg=${item.seg} catchup=${item.catchup} partNo=${item.partNo} " +
+                "cutSec=${item.cutSec} | free space=${freeMb()} MB"
         )
         val watcher = startWatcher(item, dir)
         val cutter = startCutter(item, dir)
         try {
             if (catching) {
-                AppLog.add(item.id, "Shuru se download: VOD ${item.vodId}")
-                download(item, dir, "https://www.twitch.tv/videos/" + item.vodId, item.id + "_s1_", true)
+                AppLog.add(item.id, "From beginning: VOD ${item.vodId}")
+                runYtDlp(item, dir, "https://www.twitch.tv/videos/" + item.vodId, item.id + "_s1_", true)
 
                 if (request == null) {
-                    if (item.partMin > 0) {
-                        synchronized(cutLock) {
-                            if (flushLocked(item, dir)) {
-                                dir.listFiles { f -> f.isFile && f.name.startsWith(item.id + "_s1_") }
-                                    ?.forEach { it.delete() }
-                            }
-                            item.segCut = 0
-                            item.catchup = 2
-                            item.seg = 2
+                    synchronized(cutLock) {
+                        if (flushLocked(item, dir)) {
+                            dir.listFiles { f -> f.isFile && f.name.startsWith(item.id + "_s1_") }
+                                ?.forEach { it.delete() }
                         }
-                    } else {
+                        item.cutSec = 0.0
                         item.catchup = 2
                         item.seg = 2
                     }
                     Store.save()
-                    AppLog.add(item.id, "VOD ka hissa mukammal. Ab live ke sath chal rahi hai.")
+                    AppLog.add(item.id, "VOD part finished. Continuing with the live stream.")
                     try {
-                        download(item, dir, liveUrl(item), item.id + "_s2_")
+                        runYtDlp(item, dir, liveUrl(item), item.id + "_s2_", false)
                     } catch (e: Exception) {
                         val m = e.message ?: ""
                         val offline = request == null &&
                             (m.contains("not currently live", true) || m.contains("offline", true))
                         if (offline) {
-                            AppLog.add(item.id, "Stream khatam ho chuki hai. Save kiya ja raha hai.")
+                            AppLog.add(item.id, "The stream has ended. Finishing.")
                         } else {
                             throw e
                         }
@@ -831,12 +860,12 @@ object Engine {
                 }
             } else {
                 val prefix = if (item.live) item.id + "_s" + item.seg + "_" else item.id + "_"
-                download(item, dir, item.url, prefix)
+                runYtDlp(item, dir, item.url, prefix, false)
             }
         } catch (e: Exception) {
             if (request == null) {
                 watcher.interrupt()
-                cutter?.interrupt()
+                cutter.interrupt()
                 item.status = Status.FAILED
                 item.message = (e.message ?: e.toString()).takeLast(1500)
                 AppLog.add(item.id, "yt-dlp ERROR: " + (e.message ?: e.toString()))
@@ -845,20 +874,18 @@ object Engine {
             }
         }
         watcher.interrupt()
-        cutter?.interrupt()
+        cutter.interrupt()
 
         when (request) {
             "pause" -> {
                 item.status = Status.PAUSED
-                val resumableFile = !item.live || (item.fromStart && item.catchup == 1)
-                item.message = if (item.live && item.catchup == 1) {
-                    "Pause hai. Resume se VOD ka hissa wahin se chale ga."
-                } else if (item.live) {
-                    "Live ruki hai. Resume se naya hissa shuru hoga (beech ka hissa wapas nahi aata)."
+                val sameFileOnResume = !item.live || (item.fromStart && item.catchup == 1)
+                item.message = if (sameFileOnResume) {
+                    "Paused. Resume continues from the same point."
                 } else {
-                    "Pause hai. Resume dabane par wahin se chale ga."
+                    "Paused. Resume starts a new recording segment (the gap is not recoverable)."
                 }
-                if (item.partMin > 0 && !resumableFile) {
+                if (!sameFileOnResume) {
                     if (flushTail(item, dir)) {
                         dir.listFiles { f ->
                             f.isFile && f.name.startsWith(item.id + "_s" + item.seg + "_")
@@ -867,317 +894,39 @@ object Engine {
                 }
                 Store.save()
             }
-            "stop" -> finishStop(item, dir, null)
-            "limit" -> {
-                item.status = Status.LIMIT_REACHED
-                item.message = "Size limit poori ho gayi. Save ho raha hai..."
-                Store.save()
-                finishStop(item, dir, "Size limit par kaati gayi.")
-            }
-            else -> {
-                if (item.partMin > 0) {
-                    finishParts(item, dir, null)
-                } else if (item.live) {
-                    finishLive(item, dir, null)
-                } else {
-                    finishNormal(item, dir)
-                }
-            }
+            else -> finishParts(item, dir)
         }
     }
 
-    // ---------- Khatam hone par ----------
+    // ---------- Finish ----------
 
-    private fun pickSource(dir: File, id: String): File? =
-        dir.listFiles { f ->
-            f.isFile && f.name.startsWith(id) &&
-                !f.name.endsWith(".part") &&
-                !f.name.endsWith(".ytdl") &&
-                !f.name.endsWith(".temp") &&
-                !f.name.endsWith("_out.mp4") &&
-                !streamPart.matches(f.name)
-        }?.maxByOrNull { it.length() }
-
-    private fun finishParts(item: Item, dir: File, note: String?) {
+    private fun finishParts(item: Item, dir: File) {
         item.status = Status.CONVERTING
-        item.message = "Aakhri hissa kaata ja raha hai..."
+        item.message = "Cutting the last part..."
         Store.save()
-        Notif.update(appCtx, "Aakhri hissa kaata ja raha hai...")
+        Notif.update(appCtx, "Cutting the last part...")
 
-        if (!item.live || (item.fromStart && item.catchup == 1)) item.segCut = item.partNo
         val ok = flushTail(item, dir)
         val made = PartStore.parts.count { it.itemId == item.id }
-        val head = if (note != null) "$note " else ""
 
         if (!ok) {
             item.status = Status.FAILED
-            item.message = head + "Aakhri hissa nahi kat saka (Log dekhen). Ab tak $made parts ban chuke hain."
+            item.message = "Could not cut the last part (see the Log). $made parts were created so far."
             Store.save()
             return
         }
+
+        // Temp files are deleted automatically
         dir.listFiles { f -> f.isFile && f.name.startsWith(item.id) }?.forEach { it.delete() }
         item.percent = 100f
         if (made == 0) {
             item.status = Status.STOPPED
-            item.message = head + "Abhi tak kuch download nahi hua."
+            item.message = "Nothing was downloaded yet."
         } else {
             item.status = Status.DONE
-            item.message = head + "Download mukammal. Kul $made parts bane, Parts section mein process ho rahe hain."
+            item.message = "Download finished. $made parts created. They are saved from the Parts section."
         }
         Store.save()
-    }
-
-    private fun finishNormal(item: Item, dir: File) {
-        val src = pickSource(dir, item.id)
-        if (src == null) {
-            val names = dir.listFiles { f -> f.isFile && f.name.startsWith(item.id) }
-                ?.joinToString("\n") { it.name + " (" + it.length() + " bytes)" } ?: "(kuch nahi)"
-            item.status = Status.FAILED
-            item.message = "Download hui file nahi mili. Folder mein:\n$names"
-            AppLog.add(item.id, item.message)
-            Store.save()
-            return
-        }
-        convertAndSave(
-            item, dir, listOf("-i", src.absolutePath), src.nameWithoutExtension, src.name, null
-        )
-    }
-
-    private fun finishStop(item: Item, dir: File, note: String?) {
-        if (item.partMin > 0) {
-            finishParts(item, dir, note)
-            return
-        }
-        if (item.live) {
-            finishLive(item, dir, note)
-            return
-        }
-        val doneNote = note ?: "Adhoori video."
-
-        val src = pickSource(dir, item.id)
-        if (src != null) {
-            convertAndSave(
-                item, dir, listOf("-i", src.absolutePath), src.nameWithoutExtension, src.name, doneNote
-            )
-            return
-        }
-
-        val parts = (dir.listFiles { f ->
-            f.isFile && f.name.startsWith(item.id) && f.name.endsWith(".part") &&
-                !f.name.contains("-Frag") && f.length() > 0
-        }?.toList() ?: emptyList()).sortedBy { it.name }
-
-        if (parts.isEmpty()) {
-            item.status = Status.STOPPED
-            item.message = "Abhi tak kuch download nahi hua."
-            Store.save()
-            return
-        }
-
-        val inputs = parts.take(2)
-        val base = inputs[0].name
-            .removeSuffix(".part")
-            .substringBeforeLast('.')
-            .replace(Regex("\\.f[^.]+$"), "")
-        val pre = mutableListOf<String>()
-        for (f in inputs) {
-            pre += listOf("-i", f.absolutePath)
-        }
-        convertAndSave(item, dir, pre, base, inputs.joinToString(", ") { it.name }, doneNote)
-    }
-
-    private fun finishLive(item: Item, dir: File, note: String?) {
-        val sources = ArrayList<File>()
-        for (n in 1..item.seg) {
-            val prefix = item.id + "_s" + n + "_"
-            val files = dir.listFiles { f ->
-                f.isFile && f.name.startsWith(prefix) && !f.name.contains("-Frag") &&
-                    !f.name.endsWith(".ytdl") &&
-                    !f.name.endsWith(".temp") &&
-                    !f.name.endsWith("_out.mp4") &&
-                    !streamPart.matches(f.name) &&
-                    f.length() > 0
-            }?.toList() ?: emptyList()
-
-            val finals = files.filter { !it.name.endsWith(".part") }
-            val chosen = finals.maxByOrNull { it.length() } ?: files.maxByOrNull { it.length() }
-            if (chosen != null) {
-                if (chosen.name.endsWith(".part")) {
-                    val ts = File(dir, chosen.name.removeSuffix(".part") + ".ts")
-                    chosen.copyTo(ts, overwrite = true)
-                    sources.add(ts)
-                } else {
-                    sources.add(chosen)
-                }
-            }
-        }
-
-        if (sources.isEmpty()) {
-            item.status = Status.STOPPED
-            item.message = "Abhi tak kuch record nahi hua."
-            Store.save()
-            return
-        }
-
-        val title = sources[0].name.replace(idPrefix, "").replace(extTail, "")
-        val base = item.id + "_" + title
-        val pre: List<String>
-        if (sources.size == 1) {
-            pre = listOf("-i", sources[0].absolutePath)
-        } else {
-            val list = File(dir, item.id + "_list.txt")
-            list.writeText(sources.joinToString("\n") { "file '" + it.absolutePath + "'" })
-            pre = listOf("-f", "concat", "-safe", "0", "-i", list.absolutePath)
-        }
-        val liveNote = note
-            ?: (if (item.startNote.isNotBlank()) item.startNote else null)
-            ?: (if (sources.size > 1) "Live ke ${sources.size} hisse jore gaye." else null)
-        convertAndSave(item, dir, pre, base, sources.joinToString(", ") { it.name }, liveNote)
-    }
-
-    // ---------- Convert aur save (poori file) ----------
-
-    private fun bitrateName(b: Int): String =
-        when (b) {
-            1 -> "Medium (~2.5 Mbps)"
-            2 -> "Low (~1 Mbps)"
-            else -> "Original"
-        }
-
-    private fun convertAndSave(
-        item: Item, dir: File, pre: List<String>, base: String, desc: String, note: String?
-    ) {
-        item.status = Status.CONVERTING
-        item.percent = 0f
-        item.message = if (item.bitrate > 0) {
-            "Encode shuru: ${bitrateName(item.bitrate)}..."
-        } else {
-            "MP4 ban rahi hai..."
-        }
-        Store.save()
-        Notif.update(appCtx, item.message)
-        AppLog.add(
-            item.id,
-            "Convert shuru: $desc | bitrate=${bitrateName(item.bitrate)} | khali jagah=${freeMb()} MB"
-        )
-
-        val out = File(dir, base + "_out.mp4")
-        try {
-            if (!runFfmpeg(item, pre, out)) {
-                item.status = Status.FAILED
-                item.message = "Files: $desc\n" + item.message
-                Store.save()
-                return
-            }
-            val finalName = out.name.removePrefix(item.id + "_").removeSuffix("_out.mp4") + ".mp4"
-            val where = saveToMovies(out, finalName)
-            item.title = finalName.removeSuffix(".mp4")
-            val notes = listOfNotNull(note, item.convNote.ifBlank { null })
-            item.message = if (notes.isNotEmpty()) notes.joinToString(" ") + " " + where else where
-            item.percent = 100f
-            item.status = Status.DONE
-            dir.listFiles { f -> f.isFile && f.name.startsWith(item.id) }?.forEach { it.delete() }
-        } catch (e: Exception) {
-            item.status = Status.FAILED
-            item.message = (e.message ?: e.toString()).takeLast(1500)
-            AppLog.add(item.id, "Save/convert ERROR: " + (e.message ?: e.toString()))
-        }
-        Store.save()
-    }
-
-    private fun runFfmpeg(item: Item, pre: List<String>, out: File): Boolean {
-        cancelEnc = false
-        item.convNote = ""
-
-        if (item.bitrate > 0) {
-            if (out.exists()) out.delete()
-            if (ffmpegOnce(item, pre, out, false, item.bitrate)) return true
-            item.convNote = if (cancelEnc) {
-                "Encode chhor diya, original quality mein save hui."
-            } else {
-                "Re-encode fail hua, original quality mein save hui."
-            }
-            AppLog.add(item.id, item.convNote)
-            cancelEnc = false
-            item.percent = 0f
-            item.message = "Original quality mein convert ho raha hai..."
-        }
-
-        for (adts in listOf(true, false)) {
-            if (out.exists()) out.delete()
-            if (ffmpegOnce(item, pre, out, adts, 0)) return true
-        }
-        return false
-    }
-
-    private fun ffmpegOnce(
-        item: Item, pre: List<String>, out: File, adts: Boolean, bitrate: Int
-    ): Boolean {
-        val args = mutableListOf("-y")
-        args += pre
-        val nIn = pre.count { it == "-i" }
-        for (i in 0 until nIn) {
-            args += listOf("-map", "$i:v?", "-map", "$i:a?")
-        }
-        if (nIn > 1) args += "-shortest"
-        args += "-dn"
-        if (bitrate == 0) {
-            args += listOf("-c", "copy")
-            if (adts) args += listOf("-bsf:a", "aac_adtstoasc")
-        } else {
-            val vb = if (bitrate == 1) "2500k" else "1000k"
-            val buf = if (bitrate == 1) "5000k" else "2000k"
-            val ab = if (bitrate == 1) "128k" else "96k"
-            args += listOf(
-                "-c:v", "libx264", "-preset", "veryfast",
-                "-b:v", vb, "-maxrate", vb, "-bufsize", buf,
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", ab
-            )
-        }
-        args += listOf("-movflags", "+faststart", out.absolutePath)
-
-        var durSec = 0.0
-        var lastPct = -1
-        val (code, tail) = ffRun(
-            args,
-            2500,
-            { line ->
-                if (durSec == 0.0) {
-                    val d = reDur.find(line)
-                    if (d != null) {
-                        durSec = d.groupValues[1].toDouble() * 3600 +
-                            d.groupValues[2].toDouble() * 60 +
-                            d.groupValues[3].toDouble()
-                    }
-                }
-                if (bitrate > 0 && durSec > 0.0) {
-                    val mt = reTime.find(line)
-                    if (mt != null) {
-                        val t = mt.groupValues[1].toDouble() * 3600 +
-                            mt.groupValues[2].toDouble() * 60 +
-                            mt.groupValues[3].toDouble()
-                        val pct = (t / durSec * 100.0).coerceIn(0.0, 100.0)
-                        val sp = reSpeed.find(line)?.groupValues?.get(1) ?: "?"
-                        item.percent = pct.toFloat()
-                        item.message = "Encode: ${pct.toInt()}% (speed ${sp}x)"
-                        if (pct.toInt() != lastPct) {
-                            lastPct = pct.toInt()
-                            Notif.update(appCtx, "Encode: $lastPct% (speed ${sp}x)")
-                        }
-                    }
-                }
-            },
-            { pr -> ffProcess = pr }
-        )
-        ffProcess = null
-        AppLog.add(
-            item.id,
-            "ffmpeg bitrate=$bitrate adts=$adts exit=$code\nCMD: " + args.joinToString(" ") +
-                "\nOUT: " + tail
-        )
-        if (code != 0) item.message = "ffmpeg error ($code): " + tail.takeLast(900)
-        return code == 0 && out.exists() && out.length() > 0
     }
 
     private fun saveToMovies(file: File, name: String): String {
@@ -1191,16 +940,16 @@ object Engine {
             }
             val resolver = appCtx.contentResolver
             val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Movies mein file nahi ban saki")
+                ?: throw IllegalStateException("Could not create the file in Movies")
             resolver.openOutputStream(uri)!!.use { o -> file.inputStream().use { it.copyTo(o) } }
             values.clear()
             values.put(MediaStore.Video.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-            return "Save ho gayi: Movies/$folder/$name"
+            return "Saved: Movies/$folder/$name"
         } else {
             val dest = File(appCtx.getExternalFilesDir(null) ?: appCtx.filesDir, name)
             file.copyTo(dest, overwrite = true)
-            return "Save ho gayi: " + dest.absolutePath
+            return "Saved: " + dest.absolutePath
         }
     }
 
@@ -1215,19 +964,19 @@ object Engine {
             appCtx.getSharedPreferences("vg", Context.MODE_PRIVATE)
                 .edit().putLong("lastUpdate", System.currentTimeMillis()).apply()
             when (r) {
-                YoutubeDL.UpdateStatus.DONE -> "Update ho gaya. Version: $v"
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Pehle se naya hai. Version: $v"
+                YoutubeDL.UpdateStatus.DONE -> "Updated. Version: $v"
+                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Already up to date. Version: $v"
                 else -> "Version: $v"
             }
         } catch (e: Exception) {
-            "Update fail: " + (e.message ?: e.toString()).takeLast(200)
+            "Update failed: " + (e.message ?: e.toString()).takeLast(200)
         }
     }
 
     fun updateYtDlp(ctx: Context) {
         if (updating) return
         updating = true
-        updateMsg = "Update ho raha hai..."
+        updateMsg = "Updating..."
         Thread {
             updateMsg = doUpdate()
             updating = false
