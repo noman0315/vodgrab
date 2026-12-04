@@ -38,11 +38,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.you.vodgrab.ads.AdConfig
 import com.you.vodgrab.ads.AdManager
-import com.you.vodgrab.ads.BannerAdSlot
-import com.you.vodgrab.ads.InterstitialAdHost
-import com.you.vodgrab.ads.NativeAdSlot
-import com.you.vodgrab.ads.SocialBarAdOverlay
+import com.you.vodgrab.ads.AdOverlay
+import com.you.vodgrab.ads.BannerAd
 import com.you.vodgrab.data.AppLog
 import com.you.vodgrab.data.Item
 import com.you.vodgrab.data.Kind
@@ -119,8 +118,8 @@ fun HomeScreen() {
             }
         }
 
-        SocialBarAdOverlay()
-        BannerAdSlot()
+        BannerAd()
+        AdOverlay()
     }
 }
 
@@ -280,7 +279,10 @@ private fun AddTab(url: String, onUrl: (String) -> Unit, onAdded: () -> Unit) {
                         url.trim(), height, bitrate, mode, partSize,
                         info.site == Site.TWITCH && info.kind == Kind.LIVE && fromStart
                     )
-                    if (ok) onAdded()
+                if (ok) {
+                    AdManager.onDownloadStarted()
+                    onAdded()
+                }
                 }
             },
             enabled = canStart,
@@ -545,7 +547,13 @@ private fun SettingsTab() {
             )
         }
 
-        SectionTitle("Storage")
+        SectionTitle("Ads")
+        Text(AdManager.statusText(), color = TextLight, fontSize = 13.sp)
+        if (AdManager.rewardedReady()) {
+            Btn("Watch a video: no ads for ${AdConfig.AD_FREE_MINUTES} min", true) {
+                AdManager.showRewarded()
+            }
+        }
         Text(storage, color = TextLight, fontSize = 13.sp)
         Text(
             "Temp files are cleaned automatically after each part and each download.",
