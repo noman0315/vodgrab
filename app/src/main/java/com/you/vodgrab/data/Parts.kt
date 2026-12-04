@@ -32,7 +32,7 @@ object PartStore {
     private var file: File? = null
 
     fun load(ctx: Context) {
-        val f = File(ctx.filesDir, "parts.json")
+        val f = File(ctx.filesDir, "parts2.json")
         file = f
         if (!f.exists()) return
         try {
