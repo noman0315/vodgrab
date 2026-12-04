@@ -1,32 +1,22 @@
 package com.you.vodgrab.ads
 
-data class AdNetworkConfig(
-    val adsEnabled: Boolean = true,
+object AdConfig {
+    // Turn this on only after you paste your codes below
+    const val ENABLED = false
 
-    // 1. BANNER AD (320x50 ya Responsive HTML/JS Script yahan paste karein)
-    val bannerHtmlCode: String = """
-        <div style="text-align:center;color:#999;font-family:sans-serif;font-size:12px;padding:10px;">
-            Banner Ad Area (Paste JS Script Here)
-        </div>
-    """.trimIndent(),
+    // BANNER: paste the full HTML/JS tag from your ad network (320x50 or 300x250).
+    // Do not put a dollar sign in it.
+    const val BANNER_HTML = ""
+    const val BANNER_HEIGHT_DP = 60
 
-    // 2. NATIVE / IN-PAGE AD (HTML/JS Script yahan paste karein)
-    val nativeHtmlCode: String = """
-        <div style="text-align:center;color:#999;font-family:sans-serif;font-size:12px;padding:16px;">
-            Native Ad Area (Paste JS Script Here)
-        </div>
-    """.trimIndent(),
+    // INTERSTITIAL: paste a direct link / smart link URL from your network
+    const val INTERSTITIAL_URL = ""
+    const val INTERSTITIAL_EVERY = 3          // show on every 3rd download start
+    const val INTERSTITIAL_MIN_GAP_SEC = 120  // never more often than this
+    const val INTERSTITIAL_CLOSE_AFTER_SEC = 5
 
-    // 3. SOCIAL BAR / FLOATING AD (Adsterra Social Bar JS Script yahan paste karein)
-    val socialBarHtmlCode: String = "",
-
-    // 4. INTERSTITIAL FULL-SCREEN AD (Direct Link URL ya Full-Screen JS Script)
-    val interstitialUrlOrHtml: String = "https://example.com",
-    val interstitialCloseDelaySeconds: Int = 5,
-
-    // 5. DIRECT LINK / POPUNDER AD (Download button click par browser mein khulega)
-    val directLinkUrl: String = "https://example.com",
-
-    // 6. VIDEO / VAST AD (Video ad HTML/JS script ya player URL)
-    val videoAdHtmlCode: String = ""
-)
+    // REWARDED: a link shown for a few seconds, then the user gets ad-free time
+    const val REWARDED_URL = ""
+    const val REWARDED_SECONDS = 15
+    const val AD_FREE_MINUTES = 60
+}
