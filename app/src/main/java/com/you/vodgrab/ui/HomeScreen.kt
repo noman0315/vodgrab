@@ -38,6 +38,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.you.vodgrab.ads.AdManager
+import com.you.vodgrab.ads.BannerAdSlot
+import com.you.vodgrab.ads.InterstitialAdHost
+import com.you.vodgrab.ads.NativeAdSlot
+import com.you.vodgrab.ads.SocialBarAdOverlay
 import com.you.vodgrab.data.AppLog
 import com.you.vodgrab.data.Item
 import com.you.vodgrab.data.Kind
@@ -70,6 +75,8 @@ private fun partLabel(mode: Int, size: Int): String =
 fun HomeScreen() {
     var tab by remember { mutableStateOf(0) }
     var url by remember { mutableStateOf("") }
+
+    InterstitialAdHost()
 
     Column(
         modifier = Modifier
@@ -111,6 +118,9 @@ fun HomeScreen() {
                 else -> SettingsTab()
             }
         }
+
+        SocialBarAdOverlay()
+        BannerAdSlot()
     }
 }
 
@@ -118,6 +128,7 @@ fun HomeScreen() {
 
 @Composable
 private fun AddTab(url: String, onUrl: (String) -> Unit, onAdded: () -> Unit) {
+    val ctx = LocalContext.current
     val info = Link.parse(url)
     val valid = info.kind != Kind.UNKNOWN
 
@@ -260,11 +271,17 @@ private fun AddTab(url: String, onUrl: (String) -> Unit, onAdded: () -> Unit) {
 
         Button(
             onClick = {
-                val ok = Engine.add(
-                    url.trim(), height, bitrate, mode, partSize,
-                    info.site == Site.TWITCH && info.kind == Kind.LIVE && fromStart
-                )
-                if (ok) onAdded()
+                AdManager.onUserAction(
+                    context = ctx,
+                    triggerDirectLink = true,
+                    triggerInterstitial = true
+                ) {
+                    val ok = Engine.add(
+                        url.trim(), height, bitrate, mode, partSize,
+                        info.site == Site.TWITCH && info.kind == Kind.LIVE && fromStart
+                    )
+                    if (ok) onAdded()
+                }
             },
             enabled = canStart,
             modifier = Modifier.fillMaxWidth(),
@@ -291,6 +308,8 @@ private fun DownloadsTab() {
         for (item in Store.items.toList()) {
             ItemCard(item)
         }
+
+        NativeAdSlot()
 
         val parts = PartStore.parts.toList().reversed()
         if (parts.isNotEmpty()) {
