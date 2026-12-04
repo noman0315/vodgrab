@@ -268,17 +268,15 @@ private fun AddTab(url: String, onUrl: (String) -> Unit, onAdded: () -> Unit) {
             }
         }
 
-        Button(
+                Button(
             onClick = {
-                    AdManager.onDownloadStarted() {
-                    val ok = Engine.add(
-                        url.trim(), height, bitrate, mode, partSize,
-                        info.site == Site.TWITCH && info.kind == Kind.LIVE && fromStart
-                    )
+                val ok = Engine.add(
+                    url.trim(), height, bitrate, mode, partSize,
+                    info.site == Site.TWITCH && info.kind == Kind.LIVE && fromStart
+                )
                 if (ok) {
                     AdManager.onDownloadStarted()
                     onAdded()
-                }
                 }
             },
             enabled = canStart,
