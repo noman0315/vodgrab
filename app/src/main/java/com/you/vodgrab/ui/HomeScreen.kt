@@ -40,10 +40,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.you.vodgrab.data.AppLog
 import com.you.vodgrab.data.Item
+import com.you.vodgrab.data.Kind
+import com.you.vodgrab.data.Link
 import com.you.vodgrab.data.PStatus
 import com.you.vodgrab.data.Part
 import com.you.vodgrab.data.PartStore
 import com.you.vodgrab.data.Prefs
+import com.you.vodgrab.data.Site
 import com.you.vodgrab.data.Status
 import com.you.vodgrab.data.Store
 import com.you.vodgrab.engine.Engine
@@ -53,6 +56,14 @@ private fun bitrateLabel(b: Int): String =
         1 -> "Medium"
         2 -> "Low"
         else -> "Original"
+    }
+
+private fun partLabel(mode: Int, size: Int): String =
+    if (mode == 0) {
+        if (size >= 1024) "%.1f GB".format(size / 1024.0) + " each"
+        else "$size MB each"
+    } else {
+        "$size min each"
     }
 
 @Composable
@@ -72,7 +83,7 @@ fun HomeScreen() {
             if (!Engine.ready) {
                 Text(
                     Engine.initError?.let { "Engine error: $it" }
-                        ?: "Engine taiyar ho raha hai (pehli baar 1-2 minute lagte hain)...",
+                        ?: "Engine is starting (the first launch can take 1-2 minutes)...",
                     color = TextLight,
                     fontSize = 13.sp
                 )
@@ -107,16 +118,37 @@ fun HomeScreen() {
 
 @Composable
 private fun AddTab(url: String, onUrl: (String) -> Unit, onAdded: () -> Unit) {
-    var height by remember { mutableStateOf(Prefs.height) }
-    var bitrate by remember { mutableStateOf(Prefs.bitrate) }
-    var live by remember { mutableStateOf(false) }
+    val info = Link.parse(url)
+    val valid = info.kind != Kind.UNKNOWN
+
+    var height by remember { mutableStateOf(0) }
+    var bitrate by remember { mutableStateOf(-1) }
+    var mode by remember { mutableStateOf(-1) }
+    var sizeSel by remember { mutableStateOf(-1) }
+    var timeSel by remember { mutableStateOf(-1) }
+    var sizeCustom by remember { mutableStateOf("") }
+    var timeCustom by remember { mutableStateOf("") }
     var fromStart by remember { mutableStateOf(true) }
-    var limitText by remember { mutableStateOf(Prefs.limitText) }
-    var partMin by remember { mutableStateOf(if (Prefs.partMin in listOf(0, 10, 20, 30)) Prefs.partMin else 0) }
-    var partCustom by remember {
-        mutableStateOf(if (Prefs.partMin in listOf(0, 10, 20, 30)) "" else Prefs.partMin.toString())
+
+    val sizeMb: Int = when (sizeSel) {
+        0 -> 512
+        1 -> 1024
+        2 -> 2048
+        3 -> {
+            val gb = sizeCustom.replace(',', '.').toDoubleOrNull()
+            if (gb != null && gb >= 0.1 && gb <= 100.0) (gb * 1024).toInt() else 0
+        }
+        else -> 0
     }
-    val effPart = partCustom.toIntOrNull()?.coerceIn(1, 240) ?: partMin
+    val timeMin: Int = when (timeSel) {
+        0 -> 10
+        1 -> 20
+        2 -> 30
+        3 -> timeCustom.toIntOrNull()?.takeIf { it in 1..240 } ?: 0
+        else -> 0
+    }
+    val partSize = if (mode == 0) sizeMb else if (mode == 1) timeMin else 0
+    val canStart = valid && height != 0 && bitrate >= 0 && partSize > 0
 
     Column(
         modifier = Modifier
@@ -128,89 +160,116 @@ private fun AddTab(url: String, onUrl: (String) -> Unit, onAdded: () -> Unit) {
         OutlinedTextField(
             value = url,
             onValueChange = onUrl,
-            label = { Text("Video, VOD ya live ka link") },
+            label = { Text("Paste Twitch or Kick link") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
 
-        Text("Qisam", color = TextLight)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Choice("VOD / Video", !live) { live = false }
-            Choice("Live stream", live) { live = true }
+        if (url.isNotBlank() && !valid) {
+            Text("Only Twitch and Kick links are supported.", color = Accent, fontSize = 13.sp)
         }
 
-        if (live) {
-            Text("Live kahan se shuru ho", color = TextLight)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Choice("Shuru se (Twitch)", fromStart) { fromStart = true }
-                Choice("Abhi se", !fromStart) { fromStart = false }
+        if (valid) {
+            val siteName = if (info.site == Site.TWITCH) "Twitch" else "Kick"
+            val kindName = if (info.kind == Kind.LIVE) "live stream" else "video (VOD / clip)"
+            Text("Detected: $siteName $kindName", color = Accent, fontSize = 13.sp)
+
+            if (info.site == Site.TWITCH && info.kind == Kind.LIVE) {
+                Text("Live stream starts from", color = TextLight)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Choice("Beginning", fromStart) { fromStart = true }
+                    Choice("Now", !fromStart) { fromStart = false }
+                }
+            }
+
+            Text("1. Quality", color = TextLight, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("1080p", height == 1080) { height = 1080 }
+                Choice("720p", height == 720) { height = 720 }
+            }
+
+            Text("2. Bitrate", color = TextLight, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Original", bitrate == 0) { bitrate = 0 }
+                Choice("Medium 2.5M", bitrate == 1) { bitrate = 1 }
+                Choice("Low 1M", bitrate == 2) { bitrate = 2 }
+            }
+            if (bitrate > 0) {
+                Text(
+                    "Medium and Low re-encode every part. This is slow on a phone.",
+                    color = TextLight,
+                    fontSize = 12.sp
+                )
             }
         }
 
-        Text("Quality", color = TextLight)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            listOf(1080, 720).forEach { h ->
-                Choice("${h}p", height == h) { height = h }
+        if (valid && height != 0 && bitrate >= 0) {
+            Text("3. Split into parts by", color = TextLight, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Size", mode == 0) { mode = 0 }
+                Choice("Time", mode == 1) { mode = 1 }
+            }
+
+            if (mode == 0) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Choice("0.5 GB", sizeSel == 0) { sizeSel = 0 }
+                    Choice("1 GB", sizeSel == 1) { sizeSel = 1 }
+                    Choice("2 GB", sizeSel == 2) { sizeSel = 2 }
+                    Choice("Custom", sizeSel == 3) { sizeSel = 3 }
+                }
+                if (sizeSel == 3) {
+                    OutlinedTextField(
+                        value = sizeCustom,
+                        onValueChange = { sizeCustom = it },
+                        label = { Text("Custom size in GB (0.1 or more)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (mode == 1) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Choice("10 min", timeSel == 0) { timeSel = 0 }
+                    Choice("20 min", timeSel == 1) { timeSel = 1 }
+                    Choice("30 min", timeSel == 2) { timeSel = 2 }
+                    Choice("Custom", timeSel == 3) { timeSel = 3 }
+                }
+                if (timeSel == 3) {
+                    OutlinedTextField(
+                        value = timeCustom,
+                        onValueChange = { timeCustom = it.filter { c -> c.isDigit() }.take(3) },
+                        label = { Text("Custom minutes (1-240)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (partSize > 0) {
+                Text(
+                    "Every ${partLabel(mode, partSize).removeSuffix(" each")} is cut into a separate part " +
+                        "and processed in the Parts section while the download keeps running.",
+                    color = TextLight,
+                    fontSize = 12.sp
+                )
             }
         }
-
-        Text("Bitrate", color = TextLight)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Choice("Original", bitrate == 0) { bitrate = 0 }
-            Choice("Medium 2.5M", bitrate == 1) { bitrate = 1 }
-            Choice("Low 1M", bitrate == 2) { bitrate = 2 }
-        }
-        if (bitrate > 0) {
-            Text(
-                "Medium aur Low mein video dobara encode hoti hai. Mobile par ye dheema hai, lambi video mein kai ghante lag sakte hain.",
-                color = TextLight,
-                fontSize = 12.sp
-            )
-        }
-
-        Text("Parts (har N minute ka alag hissa)", color = TextLight)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Choice("Poori", partMin == 0 && partCustom.isBlank()) { partMin = 0; partCustom = "" }
-            Choice("10 min", partMin == 10 && partCustom.isBlank()) { partMin = 10; partCustom = "" }
-            Choice("20 min", partMin == 20 && partCustom.isBlank()) { partMin = 20; partCustom = "" }
-            Choice("30 min", partMin == 30 && partCustom.isBlank()) { partMin = 30; partCustom = "" }
-        }
-        OutlinedTextField(
-            value = partCustom,
-            onValueChange = { partCustom = it.filter { c -> c.isDigit() }.take(3) },
-            label = { Text("Ya apne minute likhen (1-240)") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.fillMaxWidth()
-        )
-        if (effPart > 0) {
-            Text(
-                "Har $effPart minute par ek alag part kat kar Downloads tab ke Parts section mein process hoga. Download ruke ga nahi.",
-                color = TextLight,
-                fontSize = 12.sp
-            )
-        }
-
-        OutlinedTextField(
-            value = limitText,
-            onValueChange = { limitText = it },
-            label = { Text("Size limit GB mein (khali = koi limit nahi)") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            modifier = Modifier.fillMaxWidth()
-        )
 
         Button(
             onClick = {
-                val gb = limitText.replace(',', '.').toDoubleOrNull()
-                val limitMb = if (gb != null && gb > 0) (gb * 1024).toInt() else 0
-                Engine.add(url.trim(), height, live, limitMb, live && fromStart, bitrate, effPart)
-                onAdded()
+                val ok = Engine.add(
+                    url.trim(), height, bitrate, mode, partSize,
+                    info.site == Site.TWITCH && info.kind == Kind.LIVE && fromStart
+                )
+                if (ok) onAdded()
             },
-            enabled = url.isNotBlank(),
+            enabled = canStart,
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = TextLight)
-        ) { Text("Download list mein jorain") }
+        ) { Text("Start download") }
     }
 }
 
@@ -227,7 +286,7 @@ private fun DownloadsTab() {
     ) {
         SectionTitle("Downloads")
         if (Store.items.isEmpty()) {
-            Text("Abhi koi download nahi.", color = TextLight, fontSize = 14.sp)
+            Text("No downloads yet.", color = TextLight, fontSize = 14.sp)
         }
         for (item in Store.items.toList()) {
             ItemCard(item)
@@ -236,7 +295,12 @@ private fun DownloadsTab() {
         val parts = PartStore.parts.toList().reversed()
         if (parts.isNotEmpty()) {
             val pending = parts.count { it.status == PStatus.QUEUED || it.status == PStatus.PROCESSING }
-            SectionTitle("Parts (local process) - baqi: $pending")
+            SectionTitle("Parts (local processing) - pending: $pending")
+            Text(
+                "Temp files are deleted automatically after each part is saved.",
+                color = TextLight,
+                fontSize = 12.sp
+            )
             for (p in parts) {
                 PartCard(p)
             }
@@ -257,24 +321,19 @@ private fun ItemCard(item: Item) {
             Text(tag + item.title, color = TextLight, fontWeight = FontWeight.Bold, maxLines = 2)
 
             val label = when (item.status) {
-                Status.QUEUED -> "Qatar mein (${item.height}p)"
+                Status.QUEUED -> "Queued (${item.height}p)"
                 Status.DOWNLOADING ->
                     if (item.live && item.fromStart && item.catchup == 1)
-                        "Shuru se download ho raha hai: ${item.sizeMb} MB"
+                        "Downloading from the beginning: ${item.sizeMb} MB"
                     else if (item.live && item.fromStart && item.catchup == 2)
-                        "Shuru ka hissa mukammal, ab live ke sath: ${item.sizeMb} MB"
-                    else if (item.live) "Live record ho rahi hai: ${item.sizeMb} MB"
-                    else "Download ho raha hai: ${item.percent.toInt()}% (${item.sizeMb} MB)"
-                Status.PAUSED -> "Pause: ${item.sizeMb} MB"
-                Status.LIMIT_REACHED -> "Size limit poori, save ho raha hai"
-                Status.CONVERTING ->
-                    if (item.partMin > 0) "Aakhri hissa kat raha hai"
-                    else if (item.bitrate > 0 && item.percent > 0f)
-                        "Encode ho raha hai: ${item.percent.toInt()}%"
-                    else "MP4 mein convert ho raha hai"
-                Status.DONE -> "Mukammal"
-                Status.FAILED -> "Fail ho gaya"
-                Status.STOPPED -> "Roka gaya"
+                        "Beginning done, now following live: ${item.sizeMb} MB"
+                    else if (item.live) "Recording live: ${item.sizeMb} MB"
+                    else "Downloading: ${item.percent.toInt()}% (${item.sizeMb} MB)"
+                Status.PAUSED -> "Paused: ${item.sizeMb} MB"
+                Status.CONVERTING -> "Finishing: cutting the last part"
+                Status.DONE -> "Finished"
+                Status.FAILED -> "Failed"
+                Status.STOPPED -> "Stopped"
             }
             Text(label, color = Accent, fontSize = 13.sp)
 
@@ -282,17 +341,12 @@ private fun ItemCard(item: Item) {
                 Text(item.startNote, color = TextLight, fontSize = 12.sp)
             }
 
-            val info = buildString {
-                append("Bitrate: ").append(bitrateLabel(item.bitrate))
-                if (item.partMin > 0) {
-                    append(" | Parts: ").append(item.partMin).append(" min (bane: ")
-                        .append(item.partNo).append(")")
-                }
-                if (item.limitMb > 0) {
-                    append(" | Limit: ").append("%.1f".format(item.limitMb / 1024.0)).append(" GB")
-                }
-            }
-            Text(info, color = TextLight, fontSize = 12.sp)
+            Text(
+                "${item.height}p | ${bitrateLabel(item.bitrate)} | " +
+                    "Parts: ${partLabel(item.partMode, item.partSize)} (created: ${item.partNo})",
+                color = TextLight,
+                fontSize = 12.sp
+            )
 
             when (item.status) {
                 Status.DOWNLOADING, Status.PAUSED ->
@@ -306,16 +360,6 @@ private fun ItemCard(item: Item) {
                         )
                     }
                 Status.CONVERTING ->
-                    if (item.partMin == 0 && item.bitrate > 0 && item.percent > 0f) {
-                        LinearProgressIndicator(
-                            progress = { item.percent / 100f },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = Accent
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Accent)
-                    }
-                Status.LIMIT_REACHED ->
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Accent)
                 else -> {}
             }
@@ -342,23 +386,18 @@ private fun ItemCard(item: Item) {
                     Status.PAUSED -> {
                         Btn("Resume", true) { Engine.resume(item) }
                         Btn("Stop & Save", false) { Engine.stopAndSave(item) }
-                        Btn("Hata do", false) { Engine.remove(item) }
+                        Btn("Remove", false) { Engine.remove(item) }
                     }
                     Status.FAILED -> {
                         Btn("Resume", true) { Engine.resume(item) }
                         Btn("Copy error", false) { clip.setText(AnnotatedString(item.message)) }
                         Btn("Stop & Save", false) { Engine.stopAndSave(item) }
-                        Btn("Hata do", false) { Engine.remove(item) }
+                        Btn("Remove", false) { Engine.remove(item) }
                     }
                     Status.QUEUED, Status.DONE, Status.STOPPED -> {
-                        Btn("Hata do", false) { Engine.remove(item) }
+                        Btn("Remove", false) { Engine.remove(item) }
                     }
-                    Status.CONVERTING -> {
-                        if (item.partMin == 0 && item.bitrate > 0) {
-                            Btn("Original save karo", false) { Engine.cancelEncode(item) }
-                        }
-                    }
-                    Status.LIMIT_REACHED -> {}
+                    Status.CONVERTING -> {}
                 }
             }
         }
@@ -377,12 +416,11 @@ private fun PartCard(p: Part) {
             Text(p.name, color = TextLight, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2)
 
             val label = when (p.status) {
-                PStatus.QUEUED -> "Qatar mein"
+                PStatus.QUEUED -> "Queued"
                 PStatus.PROCESSING ->
-                    if (p.percent > 0f) "Process ho raha hai: ${p.percent.toInt()}%"
-                    else "Process ho raha hai"
-                PStatus.DONE -> "Mukammal"
-                PStatus.FAILED -> "Fail ho gaya"
+                    if (p.percent > 0f) "Processing: ${p.percent.toInt()}%" else "Processing"
+                PStatus.DONE -> "Finished"
+                PStatus.FAILED -> "Failed"
             }
             Text(label + " | " + bitrateLabel(p.bitrate), color = Accent, fontSize = 13.sp)
 
@@ -415,16 +453,16 @@ private fun PartCard(p: Part) {
                 when (p.status) {
                     PStatus.PROCESSING -> {
                         if (p.bitrate > 0) {
-                            Btn("Original save karo", false) { Engine.cancelPartEncode(p) }
+                            Btn("Save original instead", false) { Engine.cancelPartEncode(p) }
                         }
                     }
                     PStatus.FAILED -> {
-                        Btn("Dobara koshish", true) { Engine.retryPart(p) }
+                        Btn("Retry", true) { Engine.retryPart(p) }
                         Btn("Copy error", false) { clip.setText(AnnotatedString(p.message)) }
-                        Btn("Hata do", false) { Engine.removePart(p) }
+                        Btn("Remove", false) { Engine.removePart(p) }
                     }
                     PStatus.QUEUED, PStatus.DONE -> {
-                        Btn("Hata do", false) { Engine.removePart(p) }
+                        Btn("Remove", false) { Engine.removePart(p) }
                     }
                 }
             }
@@ -450,41 +488,6 @@ private fun SettingsTab() {
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        SectionTitle("Default settings")
-        Text("Quality", color = TextLight)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            listOf(1080, 720).forEach { h ->
-                Choice("${h}p", Prefs.height == h) {
-                    Prefs.height = h
-                    Prefs.save()
-                }
-            }
-        }
-        Text("Bitrate", color = TextLight)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Choice("Original", Prefs.bitrate == 0) { Prefs.bitrate = 0; Prefs.save() }
-            Choice("Medium 2.5M", Prefs.bitrate == 1) { Prefs.bitrate = 1; Prefs.save() }
-            Choice("Low 1M", Prefs.bitrate == 2) { Prefs.bitrate = 2; Prefs.save() }
-        }
-        Text("Parts", color = TextLight)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Choice("Poori", Prefs.partMin == 0) { Prefs.partMin = 0; Prefs.save() }
-            Choice("10 min", Prefs.partMin == 10) { Prefs.partMin = 10; Prefs.save() }
-            Choice("20 min", Prefs.partMin == 20) { Prefs.partMin = 20; Prefs.save() }
-            Choice("30 min", Prefs.partMin == 30) { Prefs.partMin = 30; Prefs.save() }
-        }
-        OutlinedTextField(
-            value = Prefs.limitText,
-            onValueChange = {
-                Prefs.limitText = it
-                Prefs.save()
-            },
-            label = { Text("Default size limit GB (khali = koi nahi)") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            modifier = Modifier.fillMaxWidth()
-        )
-
         SectionTitle("Save folder")
         OutlinedTextField(
             value = Prefs.folder,
@@ -492,20 +495,20 @@ private fun SettingsTab() {
                 Prefs.folder = it
                 Prefs.save()
             },
-            label = { Text("Movies ke andar folder ka naam") },
+            label = { Text("Folder name inside Movies") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        Text("Videos yahan save hon gi: Movies/${Prefs.safeFolder()}", color = TextLight, fontSize = 12.sp)
+        Text("Videos are saved to: Movies/${Prefs.safeFolder()}", color = TextLight, fontSize = 12.sp)
 
         SectionTitle("yt-dlp")
         Text(
-            "Version: " + (if (Engine.ytVersion.isBlank()) "(abhi load ho raha hai)" else Engine.ytVersion),
+            "Version: " + (if (Engine.ytVersion.isBlank()) "(loading)" else Engine.ytVersion),
             color = TextLight,
             fontSize = 13.sp
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Btn(if (Engine.updating) "Update ho raha hai..." else "yt-dlp update", true) {
+            Btn(if (Engine.updating) "Updating..." else "Update yt-dlp", true) {
                 if (Engine.ready && !Engine.updating) Engine.updateYtDlp(ctx.applicationContext)
             }
         }
@@ -513,7 +516,7 @@ private fun SettingsTab() {
             Text(Engine.updateMsg, color = TextLight, fontSize = 12.sp)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Har 12 ghante mein khud update", color = TextLight, modifier = Modifier.weight(1f))
+            Text("Update automatically every 12 hours", color = TextLight, modifier = Modifier.weight(1f))
             Switch(
                 checked = Prefs.autoUpdate,
                 onCheckedChange = {
@@ -525,9 +528,14 @@ private fun SettingsTab() {
 
         SectionTitle("Storage")
         Text(storage, color = TextLight, fontSize = 13.sp)
+        Text(
+            "Temp files are cleaned automatically after each part and each download.",
+            color = TextLight,
+            fontSize = 12.sp
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Btn("Dobara dekho", false) { storage = Engine.storageInfo() }
-            Btn("Temp saaf karo", true) {
+            Btn("Refresh", false) { storage = Engine.storageInfo() }
+            Btn("Clean temp now", true) {
                 storageMsg = Engine.cleanTemp()
                 storage = Engine.storageInfo()
             }
@@ -536,16 +544,16 @@ private fun SettingsTab() {
             Text(storageMsg, color = Accent, fontSize = 12.sp)
         }
 
-        SectionTitle("Error Log (testing)")
+        SectionTitle("Error log (testing)")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Btn(if (showLog) "Log chupao" else "Log dikhao", false) { showLog = !showLog }
-            Btn("Log copy", true) {
+            Btn(if (showLog) "Hide log" else "Show log", false) { showLog = !showLog }
+            Btn("Copy log", true) {
                 clip.setText(AnnotatedString(AppLog.text()))
-                copied = "Log copy ho gaya (${AppLog.lines.size} entries)"
+                copied = "Log copied (${AppLog.lines.size} entries)"
             }
-            Btn("Saaf karo", false) {
+            Btn("Clear", false) {
                 AppLog.clear()
-                copied = "Log saaf ho gaya"
+                copied = "Log cleared"
             }
         }
         if (copied.isNotBlank()) {
@@ -559,7 +567,7 @@ private fun SettingsTab() {
             ) {
                 SelectionContainer {
                     Text(
-                        text = if (AppLog.lines.isEmpty()) "Log khali hai."
+                        text = if (AppLog.lines.isEmpty()) "The log is empty."
                         else AppLog.lines.toList().takeLast(30).reversed()
                             .joinToString("\n\n-----\n\n"),
                         color = TextLight,
@@ -573,7 +581,7 @@ private fun SettingsTab() {
     }
 }
 
-// ---------------- Chhote helpers ----------------
+// ---------------- Small helpers ----------------
 
 @Composable
 private fun SectionTitle(text: String) {
@@ -596,7 +604,7 @@ private fun TabBtn(text: String, selected: Boolean, onClick: () -> Unit) {
 private fun Choice(text: String, selected: Boolean, onClick: () -> Unit) {
     Button(
         onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (selected) Accent else Card,
             contentColor = TextLight
